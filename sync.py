@@ -122,8 +122,10 @@ def category(tags):
     return None
 
 def normalize(r, source, now):
+    artists=[]
     if source=='ticketmaster':
         e=r['tm']; v=r['venue']; cat=tm_category(e)
+        artists=[clean(a.get('name'))[:80] for a in ((e.get('_embedded') or {}).get('attractions') or []) if a.get('name')][:6]
         title=e.get('name'); venue=v.get('name'); city=(v.get('city') or {}).get('name'); address=(v.get('address') or {}).get('line1')
         loc=v.get('location') or {}; geo={'lon':float(loc['longitude']),'lat':float(loc['latitude'])} if loc.get('latitude') and loc.get('longitude') else None
         link=e.get('url'); rid=e.get('id'); updated=None; licence=TM_LICENCE
@@ -170,7 +172,7 @@ def normalize(r, source, now):
     if not sessions: warnings.append('Aucune séance exploitable dans les %d prochains jours'%HORIZON.get(source,42))
     if not venue or not city: warnings.append('Lieu incomplet')
     if not updated: warnings.append('Date de mise à jour source absente')
-    return {'key':source+':'+str(rid),'title':clean(title),'category':cat,'description':clean(description),'venue':clean(venue) or 'Lieu à vérifier','city':clean(city),'address':clean(address),'geo':geo,'sessions':sessions,'period':{'start':r.get('date_start'),'end':r.get('date_end')},'priceText':clean(price),'priceVerified':False,'availability':'unknown','source':{'name':source,'id':str(rid),'url':url(link),'updatedAt':updated,'licence':licence},'lastCheckedAt':now.isoformat(),'quality':{'warnings':sorted(set(warnings)),'status':'incomplete' if warnings else 'usable'}}
+    return {'key':source+':'+str(rid),'title':clean(title),'artists':artists,'category':cat,'description':clean(description),'venue':clean(venue) or 'Lieu à vérifier','city':clean(city),'address':clean(address),'geo':geo,'sessions':sessions,'period':{'start':r.get('date_start'),'end':r.get('date_end')},'priceText':clean(price),'priceVerified':False,'availability':'unknown','source':{'name':source,'id':str(rid),'url':url(link),'updatedAt':updated,'licence':licence},'lastCheckedAt':now.isoformat(),'quality':{'warnings':sorted(set(warnings)),'status':'incomplete' if warnings else 'usable'}}
 
 def deduplicate(events):
     # Fusion seulement si titre, lieu, ville ET ensemble des séances identiques.
