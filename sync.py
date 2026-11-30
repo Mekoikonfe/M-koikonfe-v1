@@ -186,7 +186,8 @@ def deduplicate(events):
 # ---------- Offres affiliées (flux catalogue Awin) ----------
 # Le flux n'ajoute aucun événement : il rattache un lien d'achat rémunéré et un prix aux événements déjà au catalogue,
 # uniquement quand le titre correspond sans ambiguïté. L'adresse du flux (qui contient la clé) vient des secrets GitHub.
-AFFILIATES={'billetreduc':{'env':'AWIN_BILLETREDUC_FEED','label':'BilletRéduc','host':'billetreduc.com'}}
+AFFILIATES={'fnac':{'env':'AWIN_FNAC_FEED','label':'Fnac Spectacles','host':'fnacspectacles.com'},
+            'billetreduc':{'env':'AWIN_BILLETREDUC_FEED','label':'BilletRéduc','host':'billetreduc.com'}}
 TITLE_STOP={'le','la','les','l','un','une','des','de','du','d','et','a','au','aux','en','avec','the','spectacle','concert','piece','theatre','show','live','paris','tournee','tour'}
 
 def title_key(t):
@@ -212,9 +213,11 @@ def col(row,*names):
         if v not in (None,''): return v.strip()
     return ''
 
-def parse_offers(text,host):
-    offers={}
+def parse_offers(text,host,today=None):
+    offers={}; today=today or dt.date.today().isoformat()
     for row in csv.DictReader(io.StringIO(text)):
+        when=col(row,'Tickets:event_date')[:10]
+        if when and when<today: continue  # séance passée (flux Fnac : une ligne par date)
         link=col(row,'aw_deep_link','deep_link','tracking_url')
         name=col(row,'product_name','title','name')
         if not link.startswith('https://') or not name: continue
@@ -228,10 +231,35 @@ def parse_offers(text,host):
         price=low if low==low and (full!=full or low>=0.25*full) else full
         k=title_key(name)
         if len(k)<4: continue
-        o={'url':link,'title':clean(name)[:160],'venue':clean(col(row,'Tickets:venue_name','venue','merchant_category'))[:120]}
+        venue=clean(col(row,'Tickets:venue_name','venue','merchant_category'))
+        if venue in ('.','None'): continue  # cartes cadeaux, adhésions : pas des spectacles
+        o={'url':link,'title':clean(name)[:160],'venue':venue[:120]}
         if price==price and 0<price<5000: o['price']=round(price,2)
         offers.setdefault(k,[]).append(o)
     return offers
+
+def venue_index(offers):
+    idx={}
+    for k,lst in offers.items():
+        t=set(k.split())
+        for o in lst:
+            for w in venue_tokens(o['venue'] or ''): idx.setdefault(w,[]).append((t,o))
+    return idx
+
+def fuzzy_candidates(title,venue,idx):
+    # Titre très proche (pas identique) ET même salle. Si le titre partenaire ajoute des mots
+    # (« Bébé Concert : Roméo et Juliette »), on exige une ressemblance plus forte.
+    te=set(title_key(title).split())
+    if len(te)<2: return []
+    best=None; seen=set()
+    for w in venue_tokens(venue):
+        for t2,o in idx.get(w,[]):
+            if id(o) in seen or len(t2)<2: continue
+            seen.add(id(o)); inter=len(te&t2)
+            if inter<2 or inter/min(len(te),len(t2))<0.8: continue
+            jac=inter/len(te|t2); need=0.75 if len(t2-te)>len(te-t2) else 0.5
+            if jac>=need and (best is None or jac>best[0]): best=(jac,o)
+    return [best[1]] if best else []
 
 def attach_offers(events,now):
     states=[]
@@ -239,14 +267,13 @@ def attach_offers(events,now):
         address=os.environ.get(cfg['env'])
         if not address: states.append({'name':key,'status':'not_configured'}); continue
         try:
-            offers=parse_offers(fetch_text(address),cfg['host']); matched=0
+            offers=parse_offers(fetch_text(address),cfg['host'],now.date().isoformat()); matched=0; index=venue_index(offers)
             for e in events:
-                cand=offers.get(title_key(e['title']))
-                if not cand: continue
-                v=e.get('venue') or ''
-                if v and v!='Lieu à vérifier':
+                v=e.get('venue') or ''; known=bool(v and v!='Lieu à vérifier')
+                cand=offers.get(title_key(e['title'])) or []
+                if known:
                     # Même titre ne veut pas dire même spectacle : la salle doit concorder quand elle est connue des deux côtés.
-                    cand=[o for o in cand if o['venue'] and venue_ok(v,o['venue'])]
+                    cand=[o for o in cand if o['venue'] and venue_ok(v,o['venue'])] or fuzzy_candidates(e['title'],v,index)
                     if not cand: continue
                 elif len(cand)!=1: continue
                 cand=sorted(cand,key=lambda o:o.get('price') if o.get('price') is not None else 1e9)
