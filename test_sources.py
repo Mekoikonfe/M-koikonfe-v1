@@ -82,13 +82,45 @@ class BrowserCatalogTest(unittest.TestCase):
         self.assertEqual(out['events'][0]['src']['l'], 0); self.assertEqual(out['events'][0]['s'], ['2026-12-12T20:00'])
         self.assertNotIn('<', sync.js('X', {'t': '</script>'}))
 
-class FeverSlotTest(unittest.TestCase):
-    def test_fever_waits_for_secret_and_reads_impact_columns(self):
+class FeverTest(unittest.TestCase):
+    FILE_ROW = {'Unique Merchant SKU': '683797', 'Product Name': 'Concert Le Messie de Haendel', 'Product URL': 'https://fever.pxf.io/c/1/2/3?prodsku=683797',
+                'Current Price': '20.00', 'Product Description': 'Ce qui vous attend : une expérience musicale inoubliable.', 'Category': 'Tier 1: General Experience Catalog',
+                'Parent Name': 'Ile-de-France', 'Material': 'L’Église de la Madeleine', 'Product Launch Date': '20261211', 'Text2': 'Paris', 'Currency': 'EUR',
+                'Mobile URL': 'https://fever.pxf.io/c/1/2/3?prodsku=683797&u=Place%20de%20la%20Madeleine%2F%2F%2075008&intsrc=CATF_15532'}
+    def api_row(self, **kw):
+        r = {'CatalogItemId': '1', 'Name': 'Candlelight : hommage à Queen', 'Url': 'https://fever.pxf.io/c/1/2/3?prodsku=1', 'CurrentPrice': '15.60', 'Currency': 'EUR',
+             'Description': '📱 Smartphone tickets ⚡ Instant access to your tickets and the best of your night', 'Category': 'Tier 2: Candlelight Concerts',
+             'ParentName': 'Ile-de-France', 'Material': "Maison de l'Océan", 'LaunchDate': '2026-12-05T00:00:00-08:00', 'Text2': 'Paris'}
+        r.update(kw); return r
+    def test_filters(self):
+        rows = sync.fever_rows([self.FILE_ROW, self.api_row(), self.api_row(Name='Visite de l’Arc de Triomphe'), self.api_row(Category='Tier 4: Non-commissionable Plans'),
+                                self.api_row(ParentName='Comunidad de Madrid'), self.api_row(Name='Pirate Experience - Carte Cadeau'), self.api_row(Currency='USD')], NOW)
+        self.assertEqual([r['title'] for r in rows], ['Concert Le Messie de Haendel', 'Candlelight : hommage à Queen'])
+        self.assertEqual(rows[0]['category'], 'concert'); self.assertEqual(rows[1]['category'], 'concert')
+        self.assertEqual(str(rows[1]['day']), '2026-12-05'); self.assertEqual(rows[1]['price'], 15.6)
+        self.assertEqual(rows[1]['description'], '')  # description en anglais écartée
+    def test_merge_attaches_or_adds(self):
+        events = [{'title': 'Le Messie de Haendel', 'venue': 'Eglise de la Madeleine', 'sessions': [], 'offers': {'fnac': {'url': 'https://x', 'price': 22.0, 'label': 'Fnac Spectacles'}}}]
+        st = sync.fever_merge(events, sync.fever_rows([self.FILE_ROW, self.api_row()], NOW), NOW)
+        self.assertEqual((st['matched'], st['added']), (1, 1)); self.assertEqual(events[0]['offers']['fever']['price'], 20.0)
+        queen = events[1]; self.assertEqual(queen['source']['name'], 'fever'); self.assertEqual(queen['offers']['fever']['label'], 'Fever')
+        self.assertIn('Autres dates sur Fever', queen['description'])
+    def test_not_configured_and_auth(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertIn({'name': 'fever', 'status': 'not_configured'}, sync.attach_offers([], NOW))
-        csv = 'Product Name,Product URL,Current Price,Venue\nCandlelight : Hommage à Queen,https://fever.pxf.io/abc,32,Église Saint-Eustache\n'
-        offers = sync.parse_offers(csv, 'feverup.com', '2026-12-01')
-        o = offers[sync.title_key('Candlelight : Hommage à Queen')][0]
-        self.assertEqual((o['price'], o['venue']), (32.0, 'Église Saint-Eustache'))
+            self.assertEqual(sync.attach_fever([], NOW)['status'], 'not_configured')
+        seen = []
+        class R(Resp):
+            pass
+        def op(req, timeout=0):
+            seen.append(req)
+            if req.full_url.endswith('/Catalogs'): body = {'Catalogs': [{'Id': 15532, 'Name': '2024 Impact Catalog', 'AdvertiserName': 'Fever'}, {'Id': 30547, 'Name': 'UK Impact Catalog', 'AdvertiserName': 'Fever'}]}
+            else: body = {'Items': [self.api_row()], '@nextpageuri': ''}
+            return Resp(json.dumps(body).encode())
+        with mock.patch.dict(os.environ, {'IMPACT_ACCOUNT_SID': 'IRabc', 'IMPACT_AUTH_TOKEN': 'tok'}, clear=True), mock.patch('urllib.request.urlopen', side_effect=op):
+            st = sync.attach_fever([], NOW)
+        self.assertEqual(st['status'], 'ok'); self.assertEqual(st['added'], 1)
+        self.assertTrue(seen[0].headers['Authorization'].startswith('Basic '))
+        self.assertIn('/Catalogs/15532/Items', seen[1].full_url); self.assertEqual(len(seen), 2)  # pas le catalogue UK
+        self.assertIn('ParentName', sync.urllib.parse.unquote_plus(seen[1].full_url))
 
 if __name__ == '__main__': unittest.main()

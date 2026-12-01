@@ -7,7 +7,7 @@ const { S, esc } = E;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FINE = matchMedia('(pointer: fine)').matches;
 const FORMSPREE_URL = 'https://formspree.io/f/xaeoyqzb';
-const VERSION = 'V23';
+const VERSION = 'V23.1';
 
 /* ---------- Icônes (traits) ---------- */
 const ICONS = {
@@ -651,7 +651,7 @@ addEventListener('pointerdown', () => { lastPointer = Date.now(); }, { capture: 
 addEventListener('keydown', () => { lastPointer = Date.now(); }, { capture: true });
 function setCredit() {
   const t = live.lastCheck ? `, vérifié à ${live.lastCheck.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : '';
-  const names = { paris: 'Ville de Paris (ODbL)', openagenda: 'OpenAgenda (Licence Ouverte)', ticketmaster: 'Ticketmaster', fnac: 'Fnac Spectacles' };
+  const names = { paris: 'Ville de Paris (ODbL)', openagenda: 'OpenAgenda (Licence Ouverte)', ticketmaster: 'Ticketmaster', fnac: 'Fnac Spectacles', fever: 'Fever' };
   const used = new Set(E.EVENTS.map(e => e.src2));
   const src = Object.keys(names).filter(k => used.has(k)).map(k => names[k]).join(', ') || names.paris;
   const n = E.EVENTS.filter(e => E.nextDate(e)).length;

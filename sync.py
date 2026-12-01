@@ -233,9 +233,9 @@ def normalize(r, source, now):
         cat=oa_category(r); title=r.get('title_fr'); venue=r.get('location_name'); city=r.get('location_city'); address=r.get('location_address')
         geo=r.get('location_coordinates'); link=r.get('canonicalurl'); rid=r.get('uid'); updated=r.get('updatedat'); licence=OA_LICENCE
         description=r.get('description_fr'); price=r.get('conditions_fr') or 'Non renseigné'; pairs=oa_pairs(r)
-    elif source=='fnac':
+    elif source in ('fnac','fever'):
         cat=r['category']; title=r['title']; venue=r['venue']; city=r['city']; address=''; geo=r.get('geo'); link=r['url']; rid=r['id']
-        updated=None; licence=FNAC_LICENCE; description=r.get('description',''); price=r.get('priceText') or 'Voir Fnac Spectacles'
+        updated=None; licence=FNAC_LICENCE if source=='fnac' else FEVER_LICENCE; description=r.get('description',''); price=r.get('priceText') or ('Voir Fnac Spectacles' if source=='fnac' else 'Voir Fever')
         pairs=r['pairs']; artists=r.get('artists',[])
     else:
         rights=r.get('rights') or {}; lic=rights.get('license') or {}
@@ -250,7 +250,7 @@ def normalize(r, source, now):
     if not cat: return reject(source,'categorie')
     if not title or not rid: return reject(source,'titre')
     if not url(link): return reject(source,'lien')
-    sessions=[]; warnings=[]; allday=source in ('fnac','oa')
+    sessions=[]; warnings=[]; allday=source in ('fnac','fever','oa')
     for pair in pairs:
         try:
             start,end=[x if isinstance(x,dt.datetime) else stamp(x) for x in pair]
@@ -284,9 +284,8 @@ def deduplicate(events):
 # Le flux n'ajoute aucun événement : il rattache un lien d'achat rémunéré et un prix aux événements déjà au catalogue,
 # uniquement quand le titre correspond sans ambiguïté. L'adresse du flux (qui contient la clé) vient des secrets GitHub.
 AFFILIATES={'fnac':{'env':'AWIN_FNAC_FEED','label':'Fnac Spectacles','host':'fnacspectacles.com'},
-            'billetreduc':{'env':'AWIN_BILLETREDUC_FEED','label':'BilletRéduc','host':'billetreduc.com'},
-            # Fever (Impact) : actif dès que le secret FEVER_FEED existe dans GitHub. Colonnes Impact reconnues ci-dessous.
-            'fever':{'env':'FEVER_FEED','label':'Fever','host':'feverup.com'}}
+            'billetreduc':{'env':'AWIN_BILLETREDUC_FEED','label':'BilletRéduc','host':'billetreduc.com'}}
+# Fever passe par l'API Impact (secrets IMPACT_ACCOUNT_SID et IMPACT_AUTH_TOKEN) : voir plus bas, « Fever ».
 TITLE_STOP={'le','la','les','l','un','une','des','de','du','d','et','a','au','aux','en','avec','the','spectacle','concert','piece','theatre','show','live','paris','tournee','tour'}
 
 def title_key(t):
@@ -360,25 +359,31 @@ def fuzzy_candidates(title,venue,idx):
             if jac>=need and (best is None or jac>best[0]): best=(jac,o)
     return [best[1]] if best else []
 
+def match_offers(events,offers,key,label):
+    # Rattache à chaque événement l'offre la moins chère du partenaire ; renvoie (nombre rattaché, groupes utilisés).
+    used=set(); matched=0; index=venue_index(offers)
+    for e in events:
+        v=e.get('venue') or ''; known=bool(v and v!='Lieu à vérifier')
+        cand=offers.get(title_key(e['title'])) or []
+        if known:
+            # Même titre ne veut pas dire même spectacle : la salle doit concorder quand elle est connue des deux côtés.
+            cand=[o for o in cand if o['venue'] and venue_ok(v,o['venue'])] or fuzzy_candidates(e['title'],v,index)
+            if not cand: continue
+        elif len(cand)!=1: continue
+        cand=sorted(cand,key=lambda o:o.get('price') if o.get('price') is not None else 1e9)
+        used.update(c['gk'] for c in cand)
+        o=cand[0]; e.setdefault('offers',{})[key]={'url':o['url'],'price':o.get('price'),'label':label}; matched+=1
+    return matched,used
+
 def attach_offers(events,now):
     states=[]
     for key,cfg in AFFILIATES.items():
         address=os.environ.get(cfg['env'])
         if not address: states.append({'name':key,'status':'not_configured'}); continue
         try:
-            text=fetch_text(address); used=set()
-            offers=parse_offers(text,cfg['host'],now.date().isoformat()); matched=0; index=venue_index(offers)
-            for e in events:
-                v=e.get('venue') or ''; known=bool(v and v!='Lieu à vérifier')
-                cand=offers.get(title_key(e['title'])) or []
-                if known:
-                    # Même titre ne veut pas dire même spectacle : la salle doit concorder quand elle est connue des deux côtés.
-                    cand=[o for o in cand if o['venue'] and venue_ok(v,o['venue'])] or fuzzy_candidates(e['title'],v,index)
-                    if not cand: continue
-                elif len(cand)!=1: continue
-                cand=sorted(cand,key=lambda o:o.get('price') if o.get('price') is not None else 1e9)
-                used.update(c['gk'] for c in cand)
-                o=cand[0]; e.setdefault('offers',{})[key]={'url':o['url'],'price':o.get('price'),'label':cfg['label']}; matched+=1
+            text=fetch_text(address)
+            offers=parse_offers(text,cfg['host'],now.date().isoformat())
+            matched,used=match_offers(events,offers,key,cfg['label'])
             state={'name':key,'status':'ok','checkedAt':now.isoformat(),'offers':sum(map(len,offers.values())),'matched':matched}
             if key=='fnac':
                 # La Fnac devient aussi une source : ses spectacles d'Île-de-France absents du catalogue sont ajoutés,
@@ -388,7 +393,125 @@ def attach_offers(events,now):
             states.append(state)
         except Exception as ex:
             states.append({'name':key,'status':'error','message':type(ex).__name__,'attemptedAt':now.isoformat()})
+    states.append(attach_fever(events,now))
     return states
+
+# ---------- Fever (Impact) : offres et sorties culturelles d'Île-de-France ----------
+# Lecture seule par l'API Impact, avec les secrets IMPACT_ACCOUNT_SID et IMPACT_AUTH_TOKEN (jamais dans le site).
+# Le catalogue Fever est mondial : on ne garde que l'Île-de-France, en euros, les offres commissionnées
+# (pas les « Tier 4/5 »), et les sorties culturelles (pas les visites, cours, jeux, dégustations, cartes cadeaux).
+IMPACT='https://api.impact.com'
+FEVER_LICENCE={'name':'catalogue partenaire Fever','url':'https://feverup.com/fr/paris','publisher':'Fever'}
+FEVER_SKIP=re.compile(r'carte[- ]cadeau|gift ?card|\bvisite|\bvisit\b|\bcours\b|atelier|workshop|degustation|gastronom|brunch|croisiere|bateau|balade|\bbus\b|escape|jeu de piste|jeu d.exploration|exploration game|\bgame\b|enquete|tir a l|karting|\bspa\b|massage|pilates|reformer|yoga|excursion|restaurant|cocktail|bar a |sport|padel|quiz|apero|peinture|paint|food|wine|\bvin\b|biere|parc d|zoo|aquarium|coupe-file|musee|museum|pass |cruise|\bclass\b|bakery|places de cinema|\bvr\b|realite virtuelle|\bjeu\b|drop off|illuminations tour')
+FEVER_RULES=[('concert',r'candlelight|concert|jazz|gospel|orchestre|piano|quatuor|symphon|r[ée]cital|ballet of lights'),
+             ('opera',r'op[ée]ra|messie|requiem|musique classique|vivaldi|mozart|chopin'),
+             ('humour',r'humour|stand.?up|comedy|com[ée]die club|one.?man|one.?woman|seul en sc[èe]ne'),
+             ('musical',r'com[ée]die musicale|musical'),('danse',r'\bdanse|ballet|flamenco|tango'),('cirque',r'cirque|magie|magicien|mentalis'),
+             ('theatre',r'th[ée][aâ]tre|spectacle|cabaret|revue|show'),
+             ('expo',r'exposition|\bexpo\b|immersi|mus[ée]e|exhibition|galerie'),('festival',r'festival|cin[ée]ma|ciné-concert|projection')]
+ENGLISH=re.compile(r'^📱 smartphone tickets|\b(the|your|you|with|and)\b.*\b(the|your|you)\b',re.I)
+
+def impact_get(path,sid,token,params=None):
+    import base64
+    url=path if path.startswith('http') else IMPACT+path
+    if params: url+=('&' if '?' in url else '?')+urllib.parse.urlencode(params)
+    auth=base64.b64encode(('%s:%s'%(sid,token)).encode()).decode()
+    with urllib.request.urlopen(urllib.request.Request(url,headers={'Accept':'application/json','Authorization':'Basic '+auth,'User-Agent':'Venivi/1.0'}),timeout=60) as r:
+        return json.load(r)
+
+def fever_catalogs(sid,token):
+    # Le catalogue mondial « Impact Catalog » de Fever (identifiant 15532 aujourd'hui), pas celui du Royaume-Uni.
+    want=os.environ.get('FEVER_CATALOG_ID')
+    if want: return [want]
+    data=impact_get('/Mediapartners/%s/Catalogs'%sid,sid,token)
+    cats=[c for c in data.get('Catalogs') or [] if 'fever' in fold(str(c.get('AdvertiserName') or c.get('CampaignName') or ''))]
+    ids=[str(c.get('Id')) for c in cats if 'uk' not in fold(str(c.get('Name') or '')).split()]
+    return ids or ['15532']
+
+def fever_items(sid,token):
+    rows=[]
+    for cid in fever_catalogs(sid,token):
+        path='/Mediapartners/%s/Catalogs/%s/Items'%(sid,cid); params={'Query':"ParentName = 'Ile-de-France'",'PageSize':1000}
+        for _ in range(50):
+            data=impact_get(path,sid,token,params); rows.extend(data.get('Items') or [])
+            nxt=data.get('@nextpageuri') or data.get('NextPageUri') or ''
+            if not nxt: break
+            path=nxt; params=None; time.sleep(.3)
+    return rows
+
+def fv(r,*names):
+    for n in names:
+        v=r.get(n)
+        if isinstance(v,list): v=', '.join(map(str,v))
+        if v not in (None,''): return str(v).strip()
+    return ''
+
+def fever_day(v,today):
+    t=re.sub(r'[^0-9]','',str(v or ''))[:8]
+    try: d=dt.date(int(t[:4]),int(t[4:6]),int(t[6:8]))
+    except ValueError: return None
+    return max(d,today)
+
+def fever_rows(items,now):
+    # Accepte les éléments de l'API (Name, Url…) comme les lignes du fichier téléchargé (Product Name, Product URL…).
+    today=now.astimezone(PARIS_TZ).date(); last=today+dt.timedelta(days=DAYS_AHEAD); out=[]
+    for r in items:
+        if fv(r,'ParentName','Parent Name')!='Ile-de-France' or fv(r,'Currency')!='EUR': continue
+        if fv(r,'Category').startswith(('Tier 4','Tier 5')): continue
+        name=clean(fv(r,'Name','Product Name')); link=fv(r,'Url','Product URL')
+        if not name or not link.startswith('https://') or FEVER_SKIP.search(fold(name)): continue
+        desc=clean(html_unescape(fv(r,'Description','Product Description')))
+        # Le genre se lit dans le titre (la description parle souvent d'autre chose : « bus amphibien… humour »).
+        cat=next((c for c,rx in FEVER_RULES if re.search(rx,fold(name))),None)
+        if not cat: continue
+        day=fever_day(fv(r,'LaunchDate','Product Launch Date'),today)
+        if not day or day>last: continue
+        try: price=round(float(fv(r,'CurrentPrice','Current Price')),2)
+        except ValueError: price=None
+        cp=re.search(r'(\d{5})&intsrc',urllib.parse.unquote(fv(r,'MobileUrl','Mobile URL')))
+        city='Paris' if not cp or cp.group(1).startswith('75') else fv(r,'Text2') or 'Paris'
+        out.append({'id':fv(r,'CatalogItemId','Unique Merchant SKU','Id'),'title':name,'venue':clean(fv(r,'Material')) or 'Lieu à vérifier','city':city,
+                    'url':link,'price':price if price and 0<price<5000 else None,'category':cat,'day':day,
+                    'description':'' if ENGLISH.search(desc[:200]) else desc[:600]})
+    return out
+
+def html_unescape(s):
+    import html
+    return html.unescape(s or '').replace('\xa0',' ')
+
+def attach_fever(events,now):
+    sid=os.environ.get('IMPACT_ACCOUNT_SID'); token=os.environ.get('IMPACT_AUTH_TOKEN')
+    if not sid or not token: return {'name':'fever','status':'not_configured'}
+    try:
+        items=fever_items(sid,token); return fever_merge(events,fever_rows(items,now),now,len(items))
+    except Exception as ex:
+        code=getattr(ex,'code',None)  # 401 : codes refusés ; 403 : droits « Catalogs » non cochés
+        return {'name':'fever','status':'error','message':type(ex).__name__+(' %s'%code if code else ''),'attemptedAt':now.isoformat()}
+
+def fever_merge(events,rows,now,received=0):
+    offers={}
+    for r in rows:
+        k=title_key(r['title'])
+        if len(k)>=4: offers.setdefault(k,[]).append({'url':r['url'],'title':r['title'],'venue':r['venue'],'price':r['price'],'gk':(k,fold(r['venue'])),'row':r})
+    matched,used=match_offers(events,offers,'fever','Fever')
+    known={}
+    for e in events:
+        for s_ in e.get('sessions') or []: known.setdefault(s_.get('localDate'),[]).append((set(title_key(e.get('title','')).split()),venue_tokens(e.get('venue') or '')))
+    added=0; seen=set()
+    for k,lst in offers.items():
+        for o in lst:
+            r=o['row']; gk=o['gk']
+            if gk in used or gk in seen: continue
+            seen.add(gk); tk=set(k.split()); vt=venue_tokens(r['venue'])
+            if any(vt&v and len(tk&t)>=max(1,min(len(tk),len(t))//2) for t,v in known.get(r['day'].isoformat(),[])): continue
+            raw={'id':'fv'+r['id'],'category':r['category'],'title':r['title'],'venue':r['venue'],'city':r['city'],'geo':None,'url':r['url'],'artists':[],
+                 'description':(r['description']+' ' if r['description'] else '')+'Autres dates sur Fever.',
+                 'priceText':('À partir de %s €'%r['price']).replace('.0 €',' €') if r['price'] else '',
+                 'pairs':[(dt.datetime(r['day'].year,r['day'].month,r['day'].day,tzinfo=PARIS_TZ),)*2]}
+            e=normalize(raw,'fever',now)
+            if e and e['sessions']:
+                e['offers']={'fever':{'url':r['url'],'price':r['price'],'label':'Fever'}}; events.append(e); added+=1
+    return {'name':'fever','status':'ok','checkedAt':now.isoformat(),'received':received,'kept':len(rows),'matched':matched,'added':added}
 
 # ---------- Fnac Spectacles comme source ----------
 FNAC_LICENCE={'name':'catalogue partenaire Fnac Spectacles','url':'https://www.fnacspectacles.com/','publisher':'Fnac Spectacles'}
@@ -440,7 +563,9 @@ def fnac_rows(text,now):
 def fnac_title(name,venue=''):
     # « Ana Godefroy - On s'accroche - Comédie De Paris, Paris » → « Ana Godefroy - On s'accroche » ; « Linh - La Tournée » → « Linh »
     parts=[x.strip() for x in re.split(r'\s+[-–]\s+',name)]
+    if len(parts)>1 and fold(parts[-1]) in ('paris','tournee','en tournee'): parts=parts[:-1]
     if len(parts)>1 and ',' in parts[-1] and (not venue or venue_tokens(parts[-1].split(',')[0])&venue_tokens(venue)): parts=parts[:-1]  # « salle, ville » en fin de titre
+    elif len(parts)>1 and venue and venue_tokens(parts[-1]) and venue_tokens(parts[-1])<=venue_tokens(venue)|{'paris'}: parts=parts[:-1]  # « … - Théâtre Bo Saint-Martin »
     if len(parts)>1 and re.match(r'^(la\s+|en\s+)?tourn[ée]e\b',parts[-1],re.I): parts=parts[:-1]
     return ' - '.join(parts) or name
 
@@ -527,7 +652,7 @@ def browser_catalog(result):
         if len(d)>300: d=d[:300].rsplit(' ',1)[0]+'…'  # la fiche complète reste sur le site source
         for short,val in (('a',e.get('artists')),('d',d),('ad',e.get('address')),('s',s_),('r',r_),('o',e.get('offers')),('p',e.get('priceText'))):
             if val: x[short]=val
-        x['src']={'n':src.get('name'),'l':lic.index(L),**({'u':src['url']} if src.get('url') and src.get('name')!='fnac' else {}),**({'up':src['updatedAt']} if src.get('updatedAt') else {})}
+        x['src']={'n':src.get('name'),'l':lic.index(L),**({'u':src['url']} if src.get('url') and src.get('name') not in ('fnac','fever') else {}),**({'up':src['updatedAt']} if src.get('updatedAt') else {})}
         out.append(x)
     return {'v':2,'generatedAt':result['generatedAt'],'sources':result['sources'],'affiliates':result['affiliates'],'L':lic,'events':out}
 

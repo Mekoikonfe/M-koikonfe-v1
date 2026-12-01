@@ -23,6 +23,6 @@ Base : le design de la V22, avec le reste de la V18 remis et les données prépa
   Plus d'interrogation toutes les minutes.
 - État de chaque source (reçus, retenus, motifs d'exclusion) : dans le journal de l'étape « Synchroniser les sources ».
 
-## Fever
-Ajouter le secret `FEVER_FEED` (adresse du catalogue Impact) et la ligne
-`FEVER_FEED: ${{ secrets.FEVER_FEED }}` dans `env` de l'étape « Synchroniser les sources » de `sync.yml`.
+## Fever (API Impact)
+Secrets `IMPACT_ACCOUNT_SID` et `IMPACT_AUTH_TOKEN` (jeton Impact en lecture seule, droits « Catalogs »), présentés à la synchro dans `env` de `sync.yml`.
+Catalogue mondial Fever filtré : Île-de-France, euros, offres commissionnées, sorties culturelles (règles FEVER_SKIP / FEVER_RULES dans sync.py).
