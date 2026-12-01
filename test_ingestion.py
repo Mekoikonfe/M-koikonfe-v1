@@ -9,14 +9,16 @@ class Tests(unittest.TestCase):
     def test_normalize(self):
         e=m.normalize(row(),'paris',NOW)
         self.assertEqual(e['sessions'][0]['localTime'],'20:00');self.assertFalse(e['priceVerified']);self.assertEqual(e['availability'],'unknown')
-    def test_dst_and_multiple(self):
-        e=m.normalize(row(occurrences='2026-10-25T01:30:00Z_2026-10-25T02:30:00Z;2026-10-25T18:00:00Z_2026-10-25T19:00:00Z'),'paris',NOW)
-        self.assertEqual([s['localTime'] for s in e['sessions']],['02:30','19:00'])
+    def test_wall_time_as_written(self):
+        # La Ville écrit « 20:45+02:00 » en hiver pour un concert à 20h45 : on garde 20h45.
+        e=m.normalize(row(occurrences='2026-12-05T20:45:00+02:00_2026-12-05T22:00:00+02:00;2026-12-06T16:00:00+00:00_2026-12-06T18:00:00+00:00'),'paris',NOW)
+        self.assertEqual([s['localTime'] for s in e['sessions']],['20:45','16:00'])
+        self.assertTrue(e['sessions'][0]['start'].startswith('2026-12-05T20:45:00+01:00'))
     def test_no_invented_session(self):
         e=m.normalize(row(occurrences='2026-10-25T10:00:00Z_2026-11-20T18:00:00Z'),'paris',NOW)
         self.assertEqual(e['sessions'],[]);self.assertEqual(e['quality']['status'],'incomplete')
     def test_bad_dates(self):
-        for dates in ['bad_bad','2026-10-25T20:00:00_2026-10-25T22:00:00','2020-01-01T20:00:00Z_2020-01-01T22:00:00Z']:
+        for dates in ['bad_bad','2026-10-25T22:00:00_2026-10-25T20:00:00','2020-01-01T20:00:00Z_2020-01-01T22:00:00Z']:
             self.assertEqual(m.normalize(row(occurrences=dates),'paris',NOW)['sessions'],[])
     def test_url_and_category(self):
         self.assertIsNone(m.normalize(row(url='javascript:alert(1)'),'paris',NOW))
@@ -33,9 +35,9 @@ class Tests(unittest.TestCase):
             root=pathlib.Path(folder);(root/'data').mkdir()
             e=m.normalize(row(),'paris',NOW)
             (root/'data/catalog.json').write_text(json.dumps({'events':[e]}))
-            with patch.object(m,'ROOT',root),patch.object(m,'paris_records',side_effect=TimeoutError),patch.dict(m.os.environ,{},clear=True):
+            with patch.object(m,'ROOT',root),patch.object(m,'paris_records',side_effect=TimeoutError),patch.object(m,'oa_public_records',return_value=[]),patch.dict(m.os.environ,{},clear=True):
                 self.assertFalse(m.sync());result=json.loads((root/'data/catalog.json').read_text());self.assertEqual(result['events'][0]['lastCheckedAt'],e['lastCheckedAt']);self.assertEqual(result['sources'][0]['status'],'error')
-            with patch.object(m,'ROOT',root),patch.object(m,'paris_records',return_value=[]),patch.dict(m.os.environ,{},clear=True):
+            with patch.object(m,'ROOT',root),patch.object(m,'paris_records',return_value=[]),patch.object(m,'oa_public_records',return_value=[]),patch.dict(m.os.environ,{},clear=True):
                 self.assertTrue(m.sync());self.assertEqual(json.loads((root/'data/catalog.json').read_text())['events'],[])
     def test_pagination(self):
         with patch.object(m,'get',side_effect=[{'metas':{'default':{'license':'ODbL'}}},{'results':[row()]*100,'total_count':101},{'results':[row(id='101')],'total_count':101}]),patch.object(m.time,'sleep'):

@@ -1,8 +1,25 @@
 #!/usr/bin/env bash
-# Prépare le dossier dist/ avec uniquement les fichiers publiés sur Cloudflare Pages.
+# Prépare dist/ : uniquement les fichiers publiés sur Cloudflare Pages.
+# Le code du site est regroupé et compressé (illisible, sans fichier de correspondance) ;
+# rien d'autre du dépôt n'est publié (ni la synchronisation, ni les tests, ni les notes).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+D="$(cd "$(dirname "$0")" && pwd)"; [ -f "$D/index.html" ] || D="$(dirname "$D")"; cd "$D"  # scripts/build-site.sh ou à la racine
 rm -rf dist && mkdir -p dist/data
-cp index.html _headers og.png icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest v2.js v2.css v4.css v4-shotgun.js v5-simple.js v6-accueil.js v7-retours.js v8-billets.js v9-question.js coup-de-coeur.js v10-accueil.js v6.css live-ui.js planner-core.js dist/
+cp index.html _headers og.png icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest migration.js coup-de-coeur.js dist/
 cp data/catalog.js dist/data/
-echo "dist/ prêt : $(find dist -type f | wc -l) fichiers"
+[ -f data/tours.js ] && cp data/tours.js dist/data/ || echo "tours.js absent : la recherche d'artiste hors Île-de-France attendra la prochaine synchronisation"
+ESB="npx --yes esbuild@0.24.2"
+if $ESB --version >/dev/null 2>&1; then
+  $ESB app.js --bundle --format=esm --splitting --minify --legal-comments=eof --target=es2020 --outdir=dist --log-level=warning
+  $ESB venivi.css --minify --outfile=dist/venivi.css --log-level=warning
+  $ESB atropos.min.css --minify --outfile=dist/atropos.min.css --log-level=warning
+  $ESB migration.js --minify --outfile=dist/migration.js --allow-overwrite --log-level=warning
+  $ESB coup-de-coeur.js --minify --outfile=dist/coup-de-coeur.js --allow-overwrite --log-level=warning
+else
+  # Secours : fichiers tels quels (le site fonctionne de la même façon).
+  echo "::warning::esbuild indisponible, code publié sans compression"
+  cp app.js engine.js live.js anime.esm.min.js atropos.min.mjs lenis.mjs venivi.css atropos.min.css dist/
+fi
+# Mentions de licence des bibliothèques embarquées (anime.js, Atropos, Lenis : MIT)
+cat LICENSE-anime.md LICENSE-atropos LICENSE-lenis > dist/licences-tierces.txt 2>/dev/null || true
+echo "dist/ prêt : $(find dist -type f | wc -l) fichiers, $(du -sh dist | cut -f1)"

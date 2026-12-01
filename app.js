@@ -1,0 +1,689 @@
+/* Venivi — interface « billetterie ». */
+import { animate, stagger, createTimeline } from './anime.esm.min.js';
+import * as E from './engine.js';
+import { startLive, status as live, remoteSearch } from './live.js';
+const { S, esc } = E;
+
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FINE = matchMedia('(pointer: fine)').matches;
+const FORMSPREE_URL = 'https://formspree.io/f/xaeoyqzb';
+const VERSION = 'V23';
+
+/* ---------- Icônes (traits) ---------- */
+const ICONS = {
+  humour: '<circle cx="12" cy="12" r="9"/><path d="M8 14.5a4.5 4.5 0 0 0 8 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
+  theatre: '<path d="M4 4h16v6a8 8 0 0 1-16 0z"/><path d="M8.5 9h.01M15.5 9h.01"/><path d="M9 13.5a3 3 0 0 0 6 0"/>',
+  concert: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  musical: '<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4M8 21h8"/>',
+  danse: '<circle cx="13" cy="4" r="2"/><path d="M11 8 7 12l3 2-2 7"/><path d="m11 8 4 2 3-2"/><path d="m10 14 5 2 1 5"/>',
+  cirque: '<path d="M3 20 12 5l9 15z"/><path d="M12 5v15"/><path d="m9 20 3-6 3 6"/><path d="M12 5V2l3 1-3 1"/>',
+  opera: '<path d="M12 3 21 8H3z"/><path d="M4 10h16M3 21h18"/><path d="M6 10v11M10 10v11M14 10v11M18 10v11"/>',
+  jeune: '<path d="M12 3a6 6 0 0 0-6 6c0 4 6 8 6 8s6-4 6-8a6 6 0 0 0-6-6z"/><path d="M12 17c0 2-2 3-1 5"/>',
+  salon: '<path d="M3 9h18l-2-5H5z"/><path d="M5 9v11M19 9v11M3 20h18"/><path d="M9 20v-6h6v6"/>',
+  festival: '<path d="m12 3 2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z"/>',
+  expo: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="16" cy="8.5" r="1.5"/>',
+};
+const icon = (id, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[id] || ICONS.festival}</svg>`;
+const TAB_ICONS = {
+  accueil: '<path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9 21v-7h6v7"/>',
+  decouvrir: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 9h14"/><path d="M9 14h6"/>',
+  favoris: '<path d="M12 21s-7.5-4.6-9.3-9.6C1.5 7.8 4 4.5 7.4 4.5c2 0 3.6 1.1 4.6 2.7 1-1.6 2.6-2.7 4.6-2.7 3.4 0 5.9 3.3 4.7 6.9C19.5 16.4 12 21 12 21z"/>',
+  profil: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+};
+
+/* ---------- Petits outils ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const view = $('#view');
+/* Indicateur « goutte » : une pilule qui glisse sous l'élément actif. */
+function blob(container, active, instant) {
+  if (!container) return;
+  let b = container.querySelector(':scope > .blob-ind');
+  if (!b) { b = document.createElement('span'); b.className = 'blob-ind'; container.prepend(b); instant = true; }
+  if (!active) { b.style.opacity = 0; return; }
+  b.style.opacity = 1;
+  if (instant || REDUCED) b.style.transition = 'none';
+  b.style.width = active.offsetWidth + 'px'; b.style.height = active.offsetHeight + 'px';
+  b.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+  if (instant || REDUCED) { b.offsetWidth; b.style.transition = ''; }
+}
+function blobs(root = document, instant = true) {
+  for (const c of $$('.doors, .occ', root)) blob(c, $(':scope > [aria-pressed="true"]', c), instant);
+}
+addEventListener('resize', () => { blobs(); for (const c of [$('#tabs .in'), $('#side-nav')]) blob(c, c && $('[aria-current="page"]', c), true); });
+const whyTxt = why => why && why.length ? why.join(', ') : '';
+let toastTimer;
+function toast(msg) {
+  let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); }
+  t.textContent = msg; clearTimeout(toastTimer);
+  if (!REDUCED) animate(t, { opacity: [0, 1], translateY: [12, 0], duration: 260, ease: 'outQuad' });
+  toastTimer = setTimeout(() => t.remove(), 2600);
+}
+function setCuts() {
+  // La ligne de découpe suit la hauteur réelle de la partie haute du billet.
+  for (const t of $$('.tkt')) { const top = $(':scope > .top', t); if (top) t.style.setProperty('--cut', top.offsetHeight + 'px'); }
+}
+addEventListener('resize', setCuts);
+
+/* ---------- Composants billets ---------- */
+function rowTicket(x) {
+  const e = x.e; const d = x.date || E.nextDate(e);
+  const day = d ? E.dayLabel(d) : 'Date à vérifier';
+  const fav = S.favs.includes(e.id);
+  return `<a class="row-tkt reveal" data-cat="${e.cat}" href="#fiche-${e.id}">
+    <div class="stub grad"><span class="d">${esc(day)}</span><span class="h">${esc(E.hhmm(x.hr || (d && e.times[d])) || '—')}</span></div>
+    <div class="body">
+      <span class="cat">${esc(E.catT(e.cat))}${e.cine ? ' · ciné' : ''}</span>
+      <h3>${esc(e.t)}</h3>
+      <span class="where">${esc(e.venue)}${e.city && e.city !== e.venue ? ' · ' + esc(e.city) : ''} · ${esc(E.priceTxt(e))}</span>
+      ${x.why && x.why.length ? `<span class="why"><b>Pourquoi ?</b> ${esc(whyTxt(x.why))}</span>` : ''}
+    </div>${fav ? '<i class="punch" title="Dans vos favoris"></i>' : ''}</a>`;
+}
+function vTicket(x) {
+  const e = x.e; const d = new Date(x.date + 'T12:00:00');
+  return `<a class="v-tkt reveal" data-cat="${e.cat}" href="#fiche-${e.id}"><div class="atropos"><div class="atropos-scale"><div class="atropos-rotate"><div class="atropos-inner">
+    <div class="tkt-w" style="height:100%"><div class="tkt">
+      <div class="head grad">${icon(e.cat, 'glyph')}
+        <span class="pill">${esc(E.catT(e.cat))}</span>
+        <div style="display:flex;align-items:end;gap:12px"><div class="bubble" data-atropos-offset="6"><b>${d.getDate()}</b><small>${esc(E.fmt(d, { month: 'short' }).replace('.', ''))}</small></div><span class="when">${esc(E.fmt(d, { weekday: 'long' }))}<br>${esc(E.hhmm(x.hr))}</span></div>
+      </div><i class="perf"></i>
+      <div class="foot"><h3>${esc(e.t)}</h3><span class="where">${esc(e.venue)} · ${esc(E.priceTxt(e))}</span>
+        <span class="why">${esc(whyTxt(x.why) || 'Une idée pour vous')}</span></div>
+    </div></div></div></div></div></div></a>`;
+}
+
+/* ---------- Questionnaire ---------- */
+const STEP_META = [
+  ['Admission', 'Votre prochaine sortie <em>commence ici.</em>', 'Cinq questions rapides, puis des idées de sorties pour chaque jour : spectacles, concerts, expositions, à deux, entre amis ou avec les enfants.'],
+  ['Vos goûts', '{name}qu’est-ce qui vous fait <em>vibrer&nbsp;?</em>', 'Choisissez-en autant que vous voulez.'],
+  ['Votre musique', 'Qu’aimez-vous <em>écouter&nbsp;?</em>', 'Vos styles d’abord, puis quelques artistes si vous voulez : ils nous aident à comprendre vos goûts. Tout est facultatif.'],
+  ['La troupe', 'Vous sortez <em>avec qui&nbsp;?</em>', 'Plusieurs réponses possibles : on vous fera des suggestions pour chaque occasion.'],
+  ['Le pratique', 'Vos moments, <em>votre budget.</em>', 'On vous propose quand même quelque chose chaque jour.'],
+];
+let onbStep = 0, editing = false, draft = null;
+
+function stepValid(i) {
+  if (i === 0) return draft.city.trim().length > 1;
+  if (i === 1) return draft.types.length > 0;
+  if (i === 3) return draft.who.length > 0;
+  if (i === 4) return !!draft.budget;
+  return true;
+}
+const pressed = (arr, v) => arr.includes(v) ? 'true' : 'false';
+function stepBody(i) {
+  if (i === 0) return `
+    <label class="field"><span>Votre prénom</span><input class="input" id="f-name" placeholder="Ex. Laure" value="${esc(draft.name)}" autocomplete="given-name"></label>
+    <div class="field"><label for="f-city" class="flabel">Où habitez-vous ?</label><input class="input" id="f-city" placeholder="Ville ou code postal" value="${esc(draft.city)}" autocomplete="address-level2">
+      <div class="chips" style="margin-top:8px">${E.CITIES.map(c => `<button type="button" class="chip" data-city="${esc(c)}" aria-pressed="${draft.city === c}">${esc(c)}</button>`).join('')}</div></div>
+    <label class="field"><span>Votre tranche d’âge (facultatif)</span><select class="input" id="f-age"><option value="">Choisir une tranche d’âge</option>${E.USER_AGE_BANDS.map(a => `<option ${draft.ageBand === a ? 'selected' : ''}>${a}</option>`).join('')}<option value="mystery" ${draft.ageBand === 'mystery' ? 'selected' : ''}>Je préfère ne pas répondre</option></select>
+      <p class="hint">Elle sert uniquement à affiner les idées de sorties.</p></label>`;
+  if (i === 1) return `<div class="picks">${E.TYPES.map(t => `<button type="button" class="pick" data-type="${t.id}" aria-pressed="${pressed(draft.types, t.id)}"><span class="ico">${icon(t.id)}</span><b>${esc(t.t)}</b><small>${esc(t.s)}</small></button>`).join('')}</div>
+    <p class="hint" id="need">${draft.types.length ? draft.types.length + ' genre' + (draft.types.length > 1 ? 's' : '') + ' choisi' + (draft.types.length > 1 ? 's' : '') : 'Au moins un choix pour continuer'}</p>`;
+  if (i === 2) return `
+    <div class="agroup"><small>Styles de musique</small><div class="chips">${E.STYLES.map(s => `<button type="button" class="chip" data-style="${s[0]}" aria-pressed="${pressed(draft.styles, s[0])}">${esc(s[1])}</button>`).join('')}</div></div>
+    <div class="agroup"><small>Des artistes que vous aimez</small>
+      <div class="askrow" style="background:var(--paper-2)"><input id="f-art" placeholder="Ajouter un artiste…" autocomplete="off"><button type="button" class="btn ink small" id="add-art">Ajouter</button></div>
+      ${draft.artists.filter(a => !E.ARTGROUPS.some(g => g[1].includes(a))).length ? `<div class="tags">${draft.artists.filter(a => !E.ARTGROUPS.some(g => g[1].includes(a))).map(a => `<span>${esc(a)}<button type="button" data-unart="${esc(a)}" aria-label="Retirer ${esc(a)}">✕</button></span>`).join('')}</div>` : ''}
+    </div>
+    ${E.ARTGROUPS.map(([g, list]) => `<div class="agroup"><small>${esc(g)}</small><div class="chips">${list.map(a => `<button type="button" class="chip" data-art="${esc(a)}" aria-pressed="${pressed(draft.artists, a)}">${esc(a)}</button>`).join('')}</div></div>`).join('')}`;
+  if (i === 3) return `<div class="picks">${E.WHO.map(w => `<button type="button" class="pick" data-who="${w.id}" aria-pressed="${pressed(draft.who, w.id)}"><span class="ico"><span class="g">${esc(w.g)}</span></span><b>${esc(w.t)}</b><small>${esc(w.s)}</small></button>`).join('')}</div>
+    ${draft.who.includes('famille') ? `<div class="agroup subtkt"><small>L’âge des enfants</small><div class="chips">${E.KID_AGES.map(a => `<button type="button" class="chip" data-kid="${esc(a)}" aria-pressed="${pressed(draft.ages, a)}">${esc(a)}</button>`).join('')}</div></div>` : ''}`;
+  return `
+    <div class="agroup"><small>Quand sortez-vous d’habitude ?</small><div class="chips">${E.MOMENTS.map(([k, t]) => `<button type="button" class="chip" data-mom="${k}" aria-pressed="${pressed(draft.moments, k)}">${esc(t)}</button>`).join('')}</div></div>
+    <div class="agroup"><small>Budget spectacle par personne</small><div class="chips">${E.BUDGET.map(([k, t]) => `<button type="button" class="chip" data-bud="${k}" aria-pressed="${draft.budget === k}">${esc(t)}</button>`).join('')}</div>
+    <p class="hint">Un plafond, pas un minimum : les petits prix restent proposés. « Pas de limite » : aucun plafond. Les prix inconnus restent à vérifier.</p></div>`;
+}
+function onboardingView() {
+  const i = onbStep, m = STEP_META[i];
+  const title = m[1].replace('{name}', draft.name ? esc(draft.name) + ', ' : '');
+  const last = i === 4;
+  const next = editing ? 'Enregistrer' : i === 0 ? 'C’est parti' : last ? 'Voir mon programme' : 'Suivant';
+  const back = editing ? '<button type="button" class="btn ghost" id="cancel">Annuler</button>' : i > 0 ? '<button type="button" class="btn ghost" id="back">← Retour</button>' : '<span></span>';
+  return `<div class="onb">
+    ${editing ? '' : `<div class="onb-progress" role="progressbar" aria-valuemin="1" aria-valuemax="5" aria-valuenow="${i + 1}" aria-label="Billet ${i + 1} sur 5"><span class="fill" style="width:${Math.max(i, .15) * 25}%"></span>${[0, 1, 2, 3, 4].map(k => `<i class="dot ${k < i ? 'done' : k === i ? 'on' : ''}" style="left:${k * 25}%">${k + 1}</i>`).join('')}</div>`}
+    <div class="tkt-w" id="onb-card"><form class="tkt" id="onb-form" novalidate>
+      <div class="top">
+        <div class="meta-row"><span class="tag">Billet ${i + 1} sur 5 · ${m[0]}</span></div>
+        <div><h1 class="display">${title}</h1><p class="lead">${m[2]}</p></div>
+      </div><i class="perf"></i>
+      <div class="bot stack">${stepBody(i)}
+        <div class="actions">${back}<button class="btn go" id="next" ${stepValid(i) ? '' : 'disabled'}>${next}</button></div>
+      </div>
+    </form></div></div>`;
+}
+function bindOnboarding() {
+  const f = $('#onb-form');
+  const refresh = () => { const b = $('#next'); if (b) b.disabled = !stepValid(onbStep); };
+  const toggle = (arr, v) => { const k = arr.indexOf(v); k >= 0 ? arr.splice(k, 1) : arr.push(v); };
+  const name = $('#f-name'); if (name) name.oninput = () => { draft.name = name.value.trim(); };
+  const city = $('#f-city'); if (city) city.oninput = () => { draft.city = city.value; $$('[data-city]').forEach(b => b.setAttribute('aria-pressed', b.dataset.city === city.value)); refresh(); };
+  const age = $('#f-age'); if (age) age.onchange = () => { draft.ageBand = age.value; };
+  f.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const d = b.dataset; let rerender = false;
+    if (d.city) { draft.city = d.city; city.value = d.city; $$('[data-city]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
+    else if (d.type) { toggle(draft.types, d.type); b.setAttribute('aria-pressed', draft.types.includes(d.type)); const n = draft.types.length; $('#need').textContent = n ? n + ' genre' + (n > 1 ? 's choisis' : ' choisi') : 'Au moins un choix pour continuer'; }
+    else if (d.style) { toggle(draft.styles, d.style); b.setAttribute('aria-pressed', draft.styles.includes(d.style)); }
+    else if (d.art) { toggle(draft.artists, d.art); b.setAttribute('aria-pressed', draft.artists.includes(d.art)); }
+    else if (d.unart) { toggle(draft.artists, d.unart); rerender = true; }
+    else if (d.who) { toggle(draft.who, d.who); if (!draft.who.includes('famille')) draft.ages = []; rerender = d.who === 'famille'; b.setAttribute('aria-pressed', draft.who.includes(d.who)); }
+    else if (d.kid) { toggle(draft.ages, d.kid); b.setAttribute('aria-pressed', draft.ages.includes(d.kid)); }
+    else if (d.mom) { toggle(draft.moments, d.mom); b.setAttribute('aria-pressed', draft.moments.includes(d.mom)); }
+    else if (d.bud) { draft.budget = d.bud; $$('[data-bud]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
+    else if (b.id === 'add-art') { addArtist(); }
+    else if (b.id === 'back') { goStep(onbStep - 1, -1); return; }
+    else if (b.id === 'cancel') { editing = false; location.hash = '#profil'; return; }
+    if (rerender) { const y = scrollY; paint(onboardingView(), bindOnboarding, false); scrollTo(0, y); }
+    refresh();
+  });
+  const art = $('#f-art'); if (art) art.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); addArtist(); } };
+  function addArtist() { const v = ($('#f-art').value || '').trim(); if (v.length < 2) return; if (!draft.artists.includes(v)) draft.artists.push(v); const y = scrollY; paint(onboardingView(), bindOnboarding, false); scrollTo(0, y); $('#f-art').focus(); }
+  f.onsubmit = ev => {
+    ev.preventDefault(); if (!stepValid(onbStep)) return;
+    draft.city = E.cityOf(draft.city);
+    if (editing) { Object.assign(S, draft); E.save(); editing = false; toast('Profil mis à jour'); location.hash = '#profil'; return; }
+    if (onbStep < 4) goStep(onbStep + 1, 1);
+    else { Object.assign(S, draft, { done: true }); E.save(); tearOut(() => { location.hash = '#accueil'; route(); }); }
+  };
+}
+/* Déchirer le billet, puis imprimer le suivant. */
+function tearOut(done, dir = 1) {
+  const card = $('#onb-card');
+  if (REDUCED || !card) return done();
+  animate(card, { translateY: [0, dir > 0 ? -50 : 50], rotate: [0, dir > 0 ? -4 : 4], scale: [1, .96], opacity: [1, 0], duration: 300, ease: 'inQuad', onComplete: done });
+}
+function goStep(n, dir) {
+  tearOut(() => {
+    onbStep = Math.max(0, Math.min(4, n));
+    paint(onboardingView(), bindOnboarding, false); scrollTo({ top: 0 });
+    const card = $('#onb-card');
+    if (!REDUCED && card) {
+      animate(card, { translateY: [dir > 0 ? 70 : -40, 0], rotate: [dir > 0 ? 3 : -3, 0], scale: [.96, 1], opacity: [0, 1], duration: 900, ease: 'outElastic(1, .75)' });
+      const done = $('.onb-progress .dot.on');
+      if (done && dir > 0) animate(done, { scale: [.6, 1.2], duration: 600, ease: 'outElastic(1, .6)' });
+    }
+    const first = $('#onb-form input, #onb-form button.pick, #onb-form button.chip'); if (first && FINE) first.focus({ preventScroll: true });
+  }, dir);
+}
+
+/* ---------- Accueil ---------- */
+const home = { door: 'idea', occ: null, when: 'we', shown: 8, ask: '' };
+function homeView() {
+  if (!home.occ) home.occ = S.who[0] || 'couple';
+  const fy = E.forYou(8), bientot = E.soon(new Set(fy.map(x => x.e.id)));
+  const far = E.outside(S.city) ? `<p class="farnote on-bg">Venivi arrive bientôt près de chez vous (${esc(S.city)}). En attendant, voici nos idées en Île-de-France.</p>` : '';
+  const coeur = window.VENIVI_COUP_DE_COEUR;
+  let coeurHtml = '';
+  if (coeur && coeur.actif && (!coeur.jusquau || coeur.jusquau >= E.iso(E.today))) {
+    const ev = E.EVENTS.find(e => E.norm(e.t) === E.norm(coeur.titre));
+    const href = ev ? `#fiche-${ev.id}` : (/^https:\/\//.test(coeur.lien) ? coeur.lien : '');
+    if (href) coeurHtml = `<a class="coeur grad reveal" data-cat="concert" href="${esc(href)}" ${ev ? '' : 'target="_blank" rel="noopener"'}><span class="stampmini">Coup de cœur</span><span><b>${esc(coeur.titre)}</b> · ${esc(coeur.salle)}<br><span class="muted">${esc(coeur.texte)}</span></span></a>`;
+  }
+  return `
+    <div class="hello on-bg"><div><span class="tag">${esc(E.fmt(E.today, { weekday: 'long', day: 'numeric', month: 'long' }))}</span>
+      <h1 class="display">Bonjour${S.name ? ' <em>' + esc(S.name) + '</em>' : ''}</h1></div>
+      <div class="seal" aria-hidden="true"><svg viewBox="0 0 100 100"><defs><path id="sealpath" d="M50 50m-38 0a38 38 0 1 1 76 0a38 38 0 1 1-76 0"/></defs><text><textPath href="#sealpath">la culture, ça se vit · la culture, ça se vit ·</textPath></text></svg></div></div>
+    <section class="guichet" aria-label="Chercher une sortie">
+      <div id="guichet-body">${guichetBody()}</div>
+    </section>
+    <div id="ask-out"></div>
+    ${far}${coeurHtml}
+    ${fy.length ? `<div class="section-head on-bg"><h2 class="h2">Pour vous${S.name ? ', <em>' + esc(S.name) + '</em>' : ''}</h2><span class="count">${fy.length} billets</span></div>
+    <div class="rail">${fy.map(vTicket).join('')}</div>` : ''}
+    ${bientot.length ? `<div class="section-head on-bg"><h2 class="h2">À voir <em>bientôt</em></h2><span class="count">artistes et salles suivis</span></div>
+    <div class="list two">${bientot.map(rowTicket).join('')}</div>` : ''}
+    <div class="section-head on-bg"><h2 class="h2">On sort <em>avec qui&nbsp;?</em></h2></div>
+    <div class="occ" role="group" aria-label="Avec qui">${E.WHO.map(w => `<button type="button" data-occ="${w.id}" aria-pressed="${home.occ === w.id}"><b>${esc(w.g)}</b><span>${esc(w.short)}</span></button>`).join('')}</div>
+    <div class="chips when on-bg" role="group" aria-label="Quand">${Object.entries(E.WHEN).map(([k, w]) => `<button type="button" class="chip" data-when="${k}" aria-pressed="${home.when === k}">${w.t}</button>`).join('')}</div>
+    <div id="ideas-zone">${ideasZone()}</div>`;
+}
+function ideasZone() {
+  const id = E.ideas(home.occ, home.when, 40);
+  const occW = E.WHO.find(w => w.id === home.occ);
+  return `<p class="filters-note">${esc(occW.t.toLowerCase())}${S.budget && S.budget !== 'any' ? ' · ' + esc(E.BUDGET.find(b => b[0] === S.budget)[1].toLowerCase()) : ''}${S.city ? ' · près de ' + esc(S.city) : ''}</p>
+    <div class="section-head on-bg"><h2 class="h2">Nos idées <em>${esc(E.WHEN[home.when].t.toLowerCase())}</em></h2><span class="count">${id.total} à l’affiche</span></div>
+    ${id.list.length ? `<div class="list two" id="ideas">${id.list.slice(0, home.shown).map(rowTicket).join('')}</div>
+      ${id.list.length > home.shown ? '<p style="text-align:center;margin-top:20px"><button class="btn ink" id="more">Plus d’idées</button></p>' : ''}`
+      : `<div class="empty"><p class="h2">Rien de programmé</p><p class="muted">Aucune idée ${esc(occW.t.toLowerCase())} ${esc(E.WHEN[home.when].t.toLowerCase())} dans notre agenda. Essayez une autre période.</p></div>`}`;
+}
+function guichetBody() {
+  return `<p class="q">Qu’est-ce qui vous <em>tente&nbsp;?</em></p>
+    <form class="askrow" id="askform" role="search"><label class="sr" for="ask">Un artiste, une salle, un spectacle ou une envie</label>
+      <input type="search" id="ask" placeholder="Artiste, salle, envie…" value="${esc(home.ask)}" autocomplete="off" enterkeyhint="search"><button class="btn go">Chercher</button></form>
+    <div class="scroller">${E.ASK_SUGG.map(s => `<button type="button" class="chip" data-sugg="${esc(s)}">${esc(s)}</button>`).join('')}</div>`;
+}
+/* Une seule barre : elle trouve les noms (artistes, spectacles, salles) ET comprend les envies (qui, quand, quoi, combien). */
+const searchState = { q: '', remote: '' }; // remote : '' | 'cours' | 'fait'
+function searchHtml(raw) {
+  const p = E.parseAsk(raw), intent = E.hasIntent(p);
+  const names = E.lookup(raw);
+  const ideas = intent ? E.runAsk(p).filter(x => !names.includes(x.e)) : [];
+  const bits = E.askSummary(p);
+  const share = location.origin + location.pathname + '#q=' + encodeURIComponent(raw);
+  const pending = searchState.remote === 'cours' && searchState.q === raw;
+  const note = pending ? '<p class="filters-note">On interroge aussi les agendas en ligne…</p>' : '';
+  const artist = E.artistOf(raw, names);
+  if (!names.length && !ideas.length) {
+    const tour = !intent && toursFor(raw);
+    if (tour === null) return `<div class="section-head on-bg"><h2 class="h2">« ${esc(raw)} »</h2></div><p class="filters-note">On cherche aussi ses dates partout en France…</p>`;
+    if (tour && tour.length) return `<div class="section-head on-bg"><h2 class="h2">« ${esc(raw)} »</h2></div>${tour.map(tourCard).join('')}`;
+    return `<div class="section-head on-bg"><h2 class="h2">« ${esc(raw)} »</h2></div>${note}
+    ${pending ? '' : `<div class="empty"><p class="h2">Rien de programmé</p><p class="muted">Ni dans notre agenda ni dans les agendas en ligne pour l’instant. Vérifiez l’orthographe, ou essayez une envie : « un concert de jazz en mars ».</p></div>`}`;
+  }
+  // Nom d'artiste sans vraie correspondance ici (« Ninho » ≠ « Espace Nino Ferrer ») : ses dates ailleurs en France d'abord.
+  const q = E.nameKey(raw), strong = names.some(e => (' ' + E.nameKey(e.t + ' ' + e.artists.join(' ')) + ' ').includes(' ' + q + ' '));
+  const tours = !intent && !strong ? toursFor(raw) : [];
+  const tourHtml = tours === null ? '' : tours.filter(t => E.nameKey(t[0]) === q).map(tourCard).join('');
+  if (tourHtml) names.length = 0; // les résultats approchants (« Nino ») n'ont rien à voir avec l'artiste cherché
+  return `${tourHtml}${names.length ? `<div class="section-head on-bg"><h2 class="h2">${tourHtml ? 'Aussi dans notre agenda' : `« ${esc(raw)} »`}</h2><span class="count">${names.length} date${names.length > 1 ? 's' : ''} à venir</span></div>${note}
+      ${artist ? followBtn(artist) : ''}
+      <div class="list two">${names.slice(0, 24).map(e => rowTicket({ e, date: E.nextDate(e) })).join('')}</div>` : ''}
+    ${ideas.length ? `<div class="section-head on-bg"><h2 class="h2">${names.length ? 'Et aussi' : 'Nos idées'} <em>pour vous</em></h2><span class="count">${ideas.length} idée${ideas.length > 1 ? 's' : ''}</span></div>
+      ${bits.length ? `<p class="filters-note" style="margin:-6px 0 12px">On a compris : ${esc(bits.join(' · '))}</p>` : ''}${names.length ? '' : note}
+      <div class="list two">${ideas.slice(0, 16).map(rowTicket).join('')}</div>` : ''}
+    <p style="margin-top:12px"><button class="btn ghost" id="share" data-url="${esc(share)}" style="color:var(--on-bg-2)">Partager cette recherche ↗</button></p>`;
+}
+/* ---------- Tournées : un artiste sans date en Île-de-France → ses prochaines dates ailleurs en France ---------- */
+let toursState = ''; // '' | 'cours' | 'ok' | 'ko'
+function loadTours() {
+  if (toursState) return;
+  toursState = 'cours';
+  const sc = document.createElement('script'); sc.src = 'data/tours.js?v=' + encodeURIComponent(E.CATALOG.generatedAt || '');
+  sc.onload = () => { toursState = window.VENIVI_TOURS ? 'ok' : 'ko'; if (home.ask) refreshSearch(); };
+  sc.onerror = () => { toursState = 'ko'; if (home.ask) refreshSearch(); };
+  document.head.append(sc);
+}
+// null : index en cours de chargement ; [] : rien ; sinon jusqu'à 3 artistes
+function toursFor(raw) {
+  const q = E.nameKey(raw); if (q.length < 3) return [];
+  if (toursState !== 'ok') { loadTours(); return toursState === 'ko' ? [] : null; }
+  const list = window.VENIVI_TOURS.artists || [];
+  const exact = list.filter(t => E.nameKey(t[0]) === q);
+  return (exact.length ? exact : q.length >= 4 ? list.filter(t => E.nameKey(t[0]).startsWith(q + ' ') || E.nameKey(t[0]).startsWith(q)) : []).slice(0, 3);
+}
+function tourCard([name, url, price, dates]) {
+  const idf = dates.some(d => d[3]);
+  const euros = typeof price === 'number' ? ' · dès ' + price.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' €' : '';
+  return `<section class="panel tour">
+    <h3 class="h2">${esc(name)}</h3>
+    <p class="muted">${idf ? 'Prochaines dates' : 'Pas encore de date en Île-de-France. Prochaines dates ailleurs en France'} :</p>
+    <div class="dates">${dates.map(([d, city, venue]) => `<span>${esc(E.fmt(new Date(d + 'T12:00:00'), { weekday: 'short', day: 'numeric', month: 'short', year: d.slice(0, 4) === String(E.today.getFullYear()) ? undefined : 'numeric' }))} · ${esc(city)}${venue ? ' · ' + esc(venue) : ''}</span>`).join('')}</div>
+    <div class="cta" style="margin-top:12px">${/^https:\/\//.test(url) ? `<a class="btn go" href="${esc(url)}" target="_blank" rel="sponsored noopener">Voir sur Fnac Spectacles${euros} ↗</a>` : ''}${followBtn(name)}</div>
+    <p class="aff">Lien partenaire : Venivi peut percevoir une commission, sans surcoût pour vous. Suivez l’artiste : ses dates en Île-de-France remonteront dans « À voir bientôt ».</p>
+  </section>`;
+}
+function followBtn(name) {
+  const on = E.follows(name);
+  return `<button type="button" class="btn ${on ? 'ink' : 'line'} small" data-follow="${esc(name)}" aria-pressed="${on}">${on ? '✓ Vous suivez ' + esc(name) : 'Suivre ' + esc(name)}</button>`;
+}
+function refreshSearch() {
+  const o = $('#ask-out'); if (!o || !home.ask) return;
+  o.innerHTML = searchHtml(home.ask); $$('.reveal', o).forEach(e => { e.style.opacity = 1; }); setCuts();
+}
+
+function bindHome() {
+  view.onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
+    if (d.sugg) { $('#ask').value = d.sugg; runSearch(d.sugg, true); }
+    else if (d.follow) { const on = E.toggleArtist(d.follow); toast(on ? 'Vous suivez ' + d.follow + ' : ses dates remonteront dans « À voir bientôt »' : 'Vous ne suivez plus ' + d.follow); refreshSearch(); }
+    else if (d.occ) { home.occ = d.occ; home.shown = 8; $$('[data-occ]').forEach(x => x.setAttribute('aria-pressed', x === b)); blob($('.occ'), b); repaintIdeas(); }
+    else if (d.when) { home.when = d.when; home.shown = 8; $$('[data-when]').forEach(x => x.setAttribute('aria-pressed', x === b)); repaintIdeas(); }
+    else if (b.id === 'more') { home.shown += 8; repaintIdeas(true); }
+    else if (b.id === 'share') { const u = d.url; if (navigator.share) navigator.share({ title: 'Venivi', url: u }).catch(() => { }); else navigator.clipboard?.writeText(u).then(() => toast('Lien copié')); }
+  };
+  bindHomeForms();
+  initRail();
+}
+let typeTimer;
+function bindHomeForms() {
+  const af = $('#askform'), input = $('#ask'); if (!af) return;
+  af.onsubmit = ev => { ev.preventDefault(); const v = input.value.trim(); if (v) { input.blur(); runSearch(v, true); } };
+  // résultats pendant la frappe (base locale), sans quitter le champ
+  input.oninput = () => {
+    clearTimeout(typeTimer);
+    typeTimer = setTimeout(() => { const v = input.value.trim(); if (v.length >= 2) runSearch(v, false); else if (!v) { home.ask = ''; $('#ask-out').innerHTML = ''; } }, 220);
+  };
+}
+function runSearch(v, submit) {
+  home.ask = v; searchState.q = v;
+  const o = $('#ask-out'); o.innerHTML = searchHtml(v); $$('.reveal', o).forEach(e => { e.style.opacity = 1; });
+  if (!submit) return;
+  o.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' });
+  reveal(o);
+  // puis on interroge les bases en ligne : un nouvel événement apparaît dès qu'il est trouvé
+  searchState.remote = 'cours'; o.innerHTML = searchHtml(v); $$('.reveal', o).forEach(e => { e.style.opacity = 1; });
+  remoteSearch(v).catch(() => []).finally(() => {
+    if (searchState.q !== v) return;
+    searchState.remote = 'fait';
+    if ($('#ask-out') && home.ask === v) { $('#ask-out').innerHTML = searchHtml(v); $$('.reveal', $('#ask-out')).forEach(e => { e.style.opacity = 1; }); setCuts(); }
+  });
+}
+function runAskUI(v) { runSearch(v, true); }
+function repaintIdeas(more) {
+  const z = $('#ideas-zone'); const n = more ? $$('.row-tkt', z).length : 0;
+  const put = () => {
+    z.innerHTML = ideasZone(); setCuts();
+    const items = $$('.row-tkt', z).slice(n);
+    if (REDUCED) { items.forEach(e => e.style.opacity = 1); return; }
+    animate(items, { opacity: [0, 1], translateY: [18, 0], scale: [.97, 1], duration: 700, delay: stagger(40), ease: 'outElastic(1, .8)' });
+  };
+  if (more || REDUCED) return put();
+  animate(z, { opacity: [1, .25], duration: 140, ease: 'inQuad', onComplete: () => { z.style.opacity = 1; put(); } });
+}
+let atroposList = [];
+async function initRail() {
+  atroposList.forEach(a => { try { a.destroy(); } catch { /* élément déjà retiré */ } }); atroposList = [];
+  if (!FINE || REDUCED) return;
+  const { default: Atropos } = await import('./atropos.min.mjs');
+  atroposList = $$('.rail .atropos').map(el => Atropos({ el, activeOffset: 24, rotateXMax: 10, rotateYMax: 10, shadow: false, highlight: false }));
+}
+
+/* ---------- Découvrir ---------- */
+const disc = { cat: 'all', cards: [] };
+function discoverView() {
+  disc.cards = E.deck(disc.cat, 12);
+  const cats = ['all', ...E.TYPES.map(t => t.id).filter(c => E.EVENTS.some(e => e.cat === c))];
+  const top = disc.cards.slice(0, 3).reverse();
+  return `<span class="tag on-bg">Découvrir</span><h1 class="display on-bg" style="margin-top:12px">Tamponnez <em>vos envies</em></h1>
+    <p class="lead on-bg" style="color:var(--on-bg-2)">Glissez à droite ou ♥ : c’est gardé dans vos favoris, et ce genre remonte. À gauche ou ✕ : on passe, il remonte moins.</p>
+    <div class="scroller on-bg" style="margin-top:16px">${cats.map(c => `<button type="button" class="chip" data-dcat="${c}" aria-pressed="${disc.cat === c}">${c === 'all' ? 'Tout' : esc(E.catT(c))}</button>`).join('')}</div>
+    ${top.length ? `<div class="deck" id="deck">${top.map((x, k) => scard(x, k === top.length - 1, top.length - 1 - k)).join('')}</div>
+      <div class="deck-actions"><button type="button" class="nope" data-sw="nope" aria-label="Pas pour moi">✕</button><button type="button" class="info" data-sw="info" aria-label="Voir la fiche">i</button><button type="button" class="like" data-sw="like" aria-label="Ajouter aux favoris">♥</button></div>`
+      : `<div class="empty" style="margin-top:20px"><p class="h2">Pile épuisée</p><p class="muted">Vous avez tout vu dans cette catégorie. Essayez-en une autre.</p></div>`}`;
+}
+function scard(x, isTop, depth) {
+  const e = x.e; const d = new Date(x.date + 'T12:00:00');
+  return `<article class="scard ${isTop ? 'top' : ''}" data-sid="${e.id}" data-cat="${e.cat}" style="transform:translateY(${depth * 10}px) scale(${1 - depth * .04}) rotate(${depth ? (depth % 2 ? 2 : -2) : 0}deg)">
+    <div class="tkt-w" style="height:100%"><div class="tkt">
+      <div class="head grad">${icon(e.cat, 'glyph')}<span class="pill">${esc(E.catT(e.cat))}</span><h3>${esc(e.t)}</h3></div><i class="perf"></i>
+      <div class="foot"><b>${esc(E.dayLabel(x.date))} · ${esc(E.hhmm(x.hr))}</b><span class="where">${esc(e.venue)} · ${esc(E.priceTxt(e))}</span>
+        ${x.why.length ? `<span class="why">${esc(whyTxt(x.why))}</span>` : ''}</div>
+    </div></div>
+    <span class="stamp like">Gardé<br>!</span><span class="stamp nope">Pas<br>pour moi</span></article>`;
+}
+function bindDiscover() {
+  view.onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.dcat) { disc.cat = b.dataset.dcat; paint(discoverView(), bindDiscover, false); }
+    else if (b.dataset.sw) swAct(b.dataset.sw);
+  };
+  bindDrag();
+}
+let swBusy = false;
+function swAct(kind, fromDrag) {
+  const el = $('.scard.top'); if (!el || swBusy) return;
+  const id = +el.dataset.sid; const e = E.byId.get(id);
+  if (kind === 'info') { location.hash = '#fiche-' + id; return; }
+  swBusy = true;
+  E.swipe(id, kind === 'like');
+  if (kind === 'like') toast('Gardé dans vos favoris : ' + e.t);
+  const next = () => { swBusy = false; paint(discoverView(), bindDiscover, false); const t = $('.scard.top'); if (t && !REDUCED) animate(t, { scale: [.94, 1], translateY: [10, 0], duration: 700, ease: 'outElastic(1, .7)' }); };
+  if (REDUCED) return next();
+  const stamp = $('.stamp.' + kind, el); const dir = kind === 'like' ? 1 : -1;
+  const tl = createTimeline({ onComplete: next });
+  if (!fromDrag) tl.add(stamp, { opacity: [0, .95], scale: [2.2, 1], duration: 420, ease: 'outElastic(1, .7)' });
+  tl.add(el, { translateX: dir * (innerWidth * .9 + 200), translateY: [0, -30, 80], rotate: dir * 28, opacity: 0, duration: 520, ease: 'inOutQuad' }, fromDrag ? 0 : '+=60');
+}
+function bindDrag() {
+  const el = $('.scard.top'); if (!el) return;
+  const like = $('.stamp.like', el), nope = $('.stamp.nope', el);
+  let x0 = 0, y0 = 0, dx = 0, dy = 0, drag = false;
+  el.onpointerdown = ev => { drag = true; x0 = ev.clientX; y0 = ev.clientY; dx = dy = 0; el.setPointerCapture(ev.pointerId); el.style.transition = 'none'; };
+  el.onpointermove = ev => {
+    if (!drag) return; dx = ev.clientX - x0; dy = ev.clientY - y0;
+    el.style.transform = `translate(${dx}px,${dy * .3}px) rotate(${dx / 14}deg)`;
+    like.style.opacity = Math.max(0, Math.min(1, dx / 110)); nope.style.opacity = Math.max(0, Math.min(1, -dx / 110));
+    
+  };
+  const end = () => {
+    if (!drag) return; drag = false;
+    if (dx > 100) return swAct('like', true);
+    if (dx < -100) return swAct('nope', true);
+    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return swAct('info');
+    el.style.transition = 'transform .6s var(--spring)'; el.style.transform = ''; like.style.opacity = nope.style.opacity = 0;
+  };
+  el.onpointerup = end; el.onpointercancel = end;
+}
+addEventListener('keydown', ev => {
+  if (!$('#deck') || ev.target.closest('input,textarea,select')) return;
+  if (ev.key === 'ArrowRight') swAct('like'); else if (ev.key === 'ArrowLeft') swAct('nope'); else if (ev.key === 'ArrowUp') swAct('info');
+});
+
+/* ---------- Favoris ---------- */
+function favsView() {
+  const list = S.favs.map(id => E.byId.get(id)).filter(Boolean)
+    .sort((a, b) => (E.nextDate(a) || '9').localeCompare(E.nextDate(b) || '9'));
+  const missing = S.favs.length - list.length;
+  return `<span class="tag on-bg">Favoris</span><h1 class="display on-bg" style="margin-top:12px">Ma <em>pochette</em></h1>
+    <p class="lead on-bg" style="color:var(--on-bg-2)">${list.length ? `${list.length} billet${list.length > 1 ? 's' : ''} mis de côté, rangés par date.` : 'Vide pour l’instant.'}</p>
+    ${list.length ? `<div class="pochette list two" style="margin-top:22px">${list.map(e => rowTicket({ e, date: E.nextDate(e) })).join('')}</div>`
+      : `<div class="empty" style="margin-top:22px"><p class="h2">Aucun billet</p><p class="muted">Ouvrez une fiche et touchez « Poinçonner », ou tamponnez des idées dans Découvrir.</p><p><a class="btn go" href="#decouvrir">Découvrir</a></p></div>`}
+    ${missing > 0 ? `<p class="hint on-bg" style="margin-top:14px;color:var(--on-bg-2)">${missing} favori${missing > 1 ? 's ne sont' : ' n’est'} plus dans l’agenda (spectacle terminé ou retiré de la source).</p>` : ''}`;
+}
+
+/* ---------- Fiche ---------- */
+function detailView(id) {
+  const e = E.byId.get(id);
+  if (!e) return `<button class="back" data-back>← Retour</button><div class="empty"><p class="h2">Fiche introuvable</p><p class="muted">Ce spectacle n’est plus dans notre agenda.</p></div>`;
+  const nd = E.nextDate(e); const di = nd ? E.dayIdx(nd) : -1;
+  const r = di >= 0 ? E.score(e, null, E.DAYS[di]) : null;
+  const fav = S.favs.includes(e.id); const follows = S.venues.includes(e.venue); const went = S.went.includes(e.id);
+  const upcoming = e.dates.filter(x => x >= E.iso(E.today));
+  const occ = E.WHO.filter(w => e.aud.includes(w.id) && w.id !== 'solo');
+  const [best, ...rest] = e.offers;
+  const euros = p => typeof p === 'number' ? ' · dès ' + p.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' €' : '';
+  return `<button class="back" data-back>← Retour</button>
+  <article class="detail tkt-w" data-cat="${e.cat}"><div class="tkt">
+    <header class="detail-hero grad">${icon(e.cat, 'glyph')}
+      <span class="pill">${esc(E.catT(e.cat))}${e.cine ? ' · ciné-événement' : ''}</span>
+      ${fav ? '<i class="punched" id="punch"></i>' : ''}<h1>${esc(e.t)}</h1><p class="venue">${esc(e.venue)}${e.city ? ' · ' + esc(e.city) : ''}</p>
+    </header>
+    <div class="fields">
+      <div><small>Prochaine date</small><b>${nd ? esc(E.dayLabel(nd)) : 'À vérifier'}</b></div>
+      <div><small>Heure</small><b>${nd ? esc(E.hhmm(e.times[nd]) || 'À vérifier') : '—'}</b></div>
+      <div><small>Prix</small><b>${esc(E.priceTxt(e).replace('Prix à vérifier', 'À vérifier'))}</b></div>
+    </div>
+    <div class="content">
+      ${occ.length || e.fam ? `<div class="chips">${occ.map(w => `<span class="chip" style="cursor:default">${esc(w.t)}</span>`).join('')}${e.ages ? `<span class="chip" style="cursor:default">Enfants : ${esc(e.ages[0])}${e.ages.length > 1 ? ' et +' : ''}</span>` : ''}</div>` : ''}
+      ${e.d ? `<p class="desc">${esc(e.d)}</p>` : ''}
+      ${r && r.why.length ? `<p class="whybox"><b>Pourquoi pour vous ?</b> ${esc(whyTxt(r.why))}.</p>` : ''}
+      ${upcoming.length ? `<div class="agroup"><small class="flabel">Prochaines dates</small><div class="dates">${upcoming.slice(0, 12).map(x => `<span>${esc(E.dayLabel(x))}${e.times[x] ? ' · ' + esc(E.hhmm(e.times[x])) : ''}</span>`).join('')}${upcoming.length > 12 ? `<span>+${upcoming.length - 12}</span>` : ''}</div></div>` : ''}
+      <div class="cta">
+        ${best ? `<a class="btn go" href="${esc(best.url)}" target="_blank" rel="sponsored noopener">Réserver sur ${esc(best.label)}${euros(best.price)} ↗</a>${rest.map(o => `<a class="btn line" href="${esc(o.url)}" target="_blank" rel="sponsored noopener">Aussi sur ${esc(o.label)}${euros(o.price)} ↗</a>`).join('')}`
+          : e.src ? `<a class="btn go" href="${esc(e.src)}" target="_blank" rel="noopener">Billets et infos ↗</a>` : ''}
+        <button type="button" class="btn ${fav ? 'ink' : 'line'}" id="fav">${fav ? '✓ Poinçonné' : 'Poinçonner · favori'}</button>
+        <a class="btn line" href="${esc(E.restoUrl(e))}" target="_blank" rel="noopener">Restaurants autour ↗</a>
+        <button type="button" class="btn line" id="follow">${follows ? '✓ Salle suivie' : 'Suivre ' + esc(e.venue)}</button>
+        <button type="button" class="btn ghost" id="went">${went ? '✓ J’y suis allé·e' : 'J’y suis allé·e'}</button>
+      </div>
+      ${best ? '<p class="aff">Lien partenaire : Venivi peut percevoir une commission, sans surcoût pour vous. Prix indicatif, à confirmer sur le site.</p>' : ''}
+      <p class="source">Source : ${e.src ? `<a href="${esc(e.src)}" target="_blank" rel="noopener">${esc(e.srcName || 'fiche source')}</a>` : esc(e.srcName)}${e.licence ? ` · <a href="${esc(e.licence.url)}" target="_blank" rel="noopener">${esc(e.licence.name)}</a>` : ''}${e.srcUpdated ? ', mise à jour le ' + esc(new Date(e.srcUpdated).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })) : ''}. Horaires, tarifs et disponibilité à confirmer auprès de la salle.</p>
+    </div>
+  </div></article>`;
+}
+function bindDetail(id) {
+  view.onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.back !== undefined) { history.length > 1 ? history.back() : (location.hash = '#accueil'); return; }
+    if (b.id === 'fav') {
+      const i = S.favs.indexOf(id); const add = i < 0;
+      add ? S.favs.push(id) : S.favs.splice(i, 1); E.save();
+      paint(detailView(id), () => bindDetail(id), false);
+      if (add) { toast('Poinçonné : ajouté à votre pochette'); const p = $('#punch'); if (p && !REDUCED) animate(p, { scale: [0, 1], rotate: [-40, 0], duration: 900, ease: 'outElastic(1, .5)' }); }
+    }
+    if (b.id === 'follow') { const e = E.byId.get(id); const i = S.venues.indexOf(e.venue); i < 0 ? S.venues.push(e.venue) : S.venues.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); if (i < 0) toast('Vous suivez ' + e.venue); }
+    if (b.id === 'went') { const i = S.went.indexOf(id); i < 0 ? S.went.push(id) : S.went.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); }
+  };
+}
+
+/* ---------- Profil ---------- */
+function profileView() {
+  const lbl = (arr, list) => arr.map(v => (list.find(x => (x.id ?? x[0]) === v) || {}).t || (list.find(x => x[0] === v) || [])[1] || v).join(', ');
+  const since = S.favs.length + ' fav. · ' + S.went.length + ' sortie' + (S.went.length > 1 ? 's' : '');
+  const lines = [
+    ['Identité', [S.name || 'Sans prénom', S.city, S.ageBand === 'mystery' ? '' : S.ageBand].filter(Boolean).join(' · '), 0],
+    ['Goûts', lbl(S.types, E.TYPES) || '—', 1],
+    ['Musique', [lbl(S.styles, E.STYLES), S.artists.join(', ')].filter(Boolean).join(' · ') || '—', 2],
+    ['Avec qui', lbl(S.who, E.WHO) + (S.ages.length ? ' (' + S.ages.join(', ') + ')' : '') || '—', 3],
+    ['Pratique', [lbl(S.moments, E.MOMENTS), (E.BUDGET.find(b => b[0] === S.budget) || [])[1]].filter(Boolean).join(' · ') || '—', 4],
+  ];
+  const went = S.went.map(id => E.byId.get(id)).filter(Boolean);
+  return `<span class="tag on-bg">Profil</span>
+  <div class="grid-2" style="margin-top:6px">
+    <div class="stack">
+      <section class="card-abo"><span class="mono">Carte d’abonné Venivi</span>
+        <p class="name">${esc(S.name || 'Spectateur')}</p><p class="sub">la culture, ça se vit${S.city ? ' — ' + esc(S.city) : ''}</p>
+        <div class="nums"><div><b>${S.favs.length}</b><small>Favoris</small></div><div><b>${S.went.length}</b><small>Sorties</small></div><div><b>${S.venues.length}</b><small>Salles suivies</small></div></div></section>
+      <section class="panel"><h2 class="h2">Envie du moment</h2>
+        <div class="chips">${E.ENVIES.map(([k, t]) => `<button type="button" class="chip" data-envie="${k}" aria-pressed="${S.envie === k}">${t}</button>`).join('')}</div>
+        <p class="hint">Change seulement l’ordre des idées, sans rien exclure.</p></section>
+      ${S.venues.length ? `<section class="panel"><h2 class="h2">Salles suivies</h2><div class="tags">${S.venues.map(v => `<span>${esc(v)}<button type="button" data-unvenue="${esc(v)}" aria-label="Ne plus suivre ${esc(v)}">✕</button></span>`).join('')}</div>
+        <p class="hint">Leurs prochaines dates remontent dans vos idées.</p></section>` : ''}
+      ${went.length ? `<section class="panel"><h2 class="h2">Mes sorties</h2><div class="list">${went.slice(-6).reverse().map(e => rowTicket({ e, date: E.nextDate(e) })).join('')}</div></section>` : ''}
+    </div>
+    <div class="stack">
+      <section><h2 class="h2 on-bg" style="margin-bottom:12px">Ce qui guide <em>vos idées</em></h2>
+        <div class="prefs">${lines.map(([k, v, s]) => `<div class="line"><small>${k}</small><span>${esc(v)}</span><button type="button" data-edit="${s}">Modifier</button></div>`).join('')}</div></section>
+      <section class="panel"><h2 class="h2">Votre avis</h2>
+        <form id="avis" class="stack" style="gap:12px"><label class="field"><span>Ce que vous aimez</span><textarea class="input" name="aime" rows="2"></textarea></label>
+          <label class="field"><span>Ce qui manque</span><textarea class="input" name="manque" rows="2"></textarea></label>
+          <input type="hidden" name="prenom" value="${esc(S.name)}"><input type="hidden" name="page" value="profil">
+          <button class="btn ink">Envoyer</button><p class="hint" id="avis-msg" role="status"></p></form></section>
+      <section class="panel"><h2 class="h2">Vos données</h2>
+        <p class="hint">Préférences, favoris et sorties restent sur cet appareil. Aucun compte, rien n’est envoyé.</p>
+        <div class="chips"><button type="button" class="btn line small" id="theme">Thème : ${({ '': 'auto', light: 'clair', dark: 'nuit' })[document.documentElement.dataset.theme || '']}</button>
+          <button type="button" class="btn ghost small" id="erase">Effacer mes données de cet appareil</button></div>
+        <button type="button" class="btn ghost small" id="redo" style="justify-self:start">Refaire le questionnaire</button></section>
+    </div>
+  </div>`;
+}
+function bindProfile() {
+  view.onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
+    if (d.envie) { S.envie = d.envie; E.save(); $$('[data-envie]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
+    else if (d.edit) { location.hash = '#modifier-' + d.edit; }
+    else if (d.unvenue) { S.venues = S.venues.filter(v => v !== d.unvenue); E.save(); paint(profileView(), bindProfile, false); }
+    else if (b.id === 'theme') { const cur = document.documentElement.dataset.theme || ''; const nx = { '': 'dark', dark: 'light', light: '' }[cur]; if (nx) document.documentElement.dataset.theme = nx; else delete document.documentElement.dataset.theme; try { localStorage.setItem('venivi-theme', nx); } catch { } paint(profileView(), bindProfile, false); }
+    else if (b.id === 'erase') {
+      if (b.dataset.armed) { E.reset(); location.hash = ''; route(); return; }
+      b.dataset.armed = '1'; b.className = 'btn go small'; b.textContent = 'Confirmer : tout effacer';
+      setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.className = 'btn ghost small'; b.textContent = 'Effacer mes données de cet appareil'; } }, 5000);
+    }
+    else if (b.id === 'redo') { onbStep = 0; S.done = false; E.save(); location.hash = ''; route(); }
+  };
+  $('#avis').onsubmit = async ev => {
+    ev.preventDefault(); const f = ev.target; const msg = $('#avis-msg');
+    if (!f.aime.value.trim() && !f.manque.value.trim()) { msg.textContent = 'Écrivez au moins une ligne.'; return; }
+    msg.textContent = 'Envoi…';
+    try { const r = await fetch(FORMSPREE_URL, { method: 'POST', headers: { Accept: 'application/json' }, body: new FormData(f) }); if (!r.ok) throw 0; f.reset(); msg.textContent = 'Merci, c’est envoyé.'; }
+    catch { msg.textContent = 'Envoi impossible pour le moment. Réessayez plus tard.'; }
+  };
+}
+
+/* ---------- Rendu & routes ---------- */
+function reveal(root = view) {
+  const els = $$('.reveal', root);
+  if (REDUCED || !els.length) { els.forEach(e => e.style.opacity = 1); return; }
+  animate(els, { opacity: [0, 1], translateY: [22, 0], scale: [.97, 1], duration: 900, delay: stagger(50, { start: 60 }), ease: 'outElastic(1, .85)' });
+}
+function paint(html, binder, enter = true) {
+  view.onclick = null; view.innerHTML = html; binder && binder(); setCuts(); blobs(view); reveal();
+  if (enter && !REDUCED) animate(view, { opacity: [0, 1], translateY: [8, 0], duration: 420, ease: 'outQuad' });
+}
+function setNav(page) {
+  $$('[data-nav]').forEach(a => { if (a.dataset.nav === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  for (const c of [$('#tabs .in'), $('#side-nav')]) blob(c, $('[aria-current="page"]', c));
+}
+function chrome(onb) {
+  document.body.classList.toggle('in-onb', onb);
+  $('#tabs').hidden = onb; $('#side').hidden = onb;
+  $('.shell').classList.toggle('solo', onb);
+}
+function route() {
+  const h = location.hash;
+  if (h === '#view') { $('#view').focus(); return; }
+  if (h.startsWith('#q=')) { home.door = 'idea'; const q = decodeURIComponent(h.slice(3)); history.replaceState(null, '', '#accueil'); if (S.done) { home.ask = q; route(); runAskUI(q); return; } }
+  const [, page = 'accueil', arg] = h.match(/^#\/?([a-z]+)(?:[-\/](\d+))?/) || [];
+  cur = { page: S.done ? page : 'onb', arg: +arg };
+  if (!S.done || (page === 'modifier' && arg != null)) {
+    editing = S.done && page === 'modifier';
+    if (editing) onbStep = +arg;
+    else if (!draft || onbStep === 0) onbStep = 0;
+    draft = structuredClone({ ...S });
+    chrome(true); setNav('');
+    paint(onboardingView(), bindOnboarding); scrollTo({ top: 0 });
+    document.title = 'Venivi · La culture, ça se vit';
+    return;
+  }
+  chrome(false);
+  const pages = {
+    accueil: () => paint(homeView(), bindHome),
+    decouvrir: () => paint(discoverView(), bindDiscover),
+    favoris: () => paint(favsView(), null),
+    profil: () => paint(profileView(), bindProfile),
+    fiche: () => paint(detailView(+arg), () => bindDetail(+arg)),
+  };
+  (pages[page] || pages.accueil)();
+  setNav(page === 'fiche' ? '' : page);
+  if (page !== 'accueil' || !h.startsWith('#q=')) scrollTo({ top: 0 });
+  const e = page === 'fiche' && E.byId.get(+arg);
+  document.title = e ? e.t + ' · Venivi' : 'Venivi · La culture, ça se vit';
+}
+
+/* ---------- Démarrage ---------- */
+function boot() {
+  E.load();
+  try { const t = localStorage.getItem('venivi-theme'); if (t) document.documentElement.dataset.theme = t; } catch { }
+  const d = E.today;
+  $('#daypill').innerHTML = `<b>${d.getDate()}</b>${esc(E.fmt(d, { weekday: 'short' }).replace('.', ''))} · ${esc(E.fmt(d, { month: 'short' }).replace('.', ''))}`;
+  setCredit();
+  const tabs = [['accueil', 'Accueil'], ['decouvrir', 'Découvrir'], ['favoris', 'Favoris'], ['profil', 'Profil']];
+  $('#tabs .in').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${TAB_ICONS[k]}</svg>${t}</a>`).join('');
+  $('#side-nav').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${TAB_ICONS[k]}</svg>${t}</a>`).join('');
+  addEventListener('hashchange', route);
+  route();
+  if (FINE && !REDUCED) import('./lenis.mjs').then(({ default: Lenis }) => { window.__lenis = new Lenis({ autoRaf: true, lerp: .12 }); }).catch(() => { });
+}
+/* ---------- Agenda en direct : mise à jour silencieuse ---------- */
+let cur = { page: '', arg: 0 };
+let lastPointer = 0, pendingSoft = null;
+addEventListener('pointerdown', () => { lastPointer = Date.now(); }, { capture: true });
+addEventListener('keydown', () => { lastPointer = Date.now(); }, { capture: true });
+function setCredit() {
+  const t = live.lastCheck ? `, vérifié à ${live.lastCheck.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : '';
+  const names = { paris: 'Ville de Paris (ODbL)', openagenda: 'OpenAgenda (Licence Ouverte)', ticketmaster: 'Ticketmaster', fnac: 'Fnac Spectacles' };
+  const used = new Set(E.EVENTS.map(e => e.src2));
+  const src = Object.keys(names).filter(k => used.has(k)).map(k => names[k]).join(', ') || names.paris;
+  const n = E.EVENTS.filter(e => E.nextDate(e)).length;
+  const credit = `Agenda : ${n.toLocaleString('fr-FR')} sorties de ${src}, mis à jour le ${E.catalogDate()}${t}. Horaires, tarifs et disponibilité à vérifier sur la fiche source. ${VERSION}`;
+  $('#credit').textContent = credit; $('#credit-side').textContent = credit;
+}
+// On ne touche jamais à ce que la personne est en train de faire : saisie, clic, swipe, questionnaire.
+function userBusy() {
+  const a = document.activeElement;
+  return (a && a.matches('input, textarea, select')) || Date.now() - lastPointer < 2500 || swBusy || cur.page === 'onb' || cur.page === 'modifier';
+}
+function softRefresh(detail) {
+  clearTimeout(pendingSoft);
+  if (userBusy()) { pendingSoft = setTimeout(() => softRefresh(detail), 4000); return; }
+  const y = scrollY;
+  if (cur.page === 'accueil') {
+    const rail = $('.rail');
+    if (rail) { const x = rail.scrollLeft; rail.innerHTML = E.forYou(8).map(vTicket).join(''); rail.scrollLeft = x; initRail(); }
+    const z = $('#ideas-zone'); if (z) z.innerHTML = ideasZone();
+    const o = $('#ask-out'); if (o && home.ask && o.innerHTML) o.innerHTML = searchHtml(home.ask);
+  } else if (cur.page === 'favoris') {
+    view.innerHTML = favsView();
+  } else if (cur.page === 'fiche' && (detail.full || detail.rolled || detail.ids.includes(cur.arg))) {
+    view.innerHTML = detailView(cur.arg);
+  } else return setCredit();
+  $$('.reveal', view).forEach(e => { e.style.opacity = 1; });
+  setCuts(); blobs(view);
+  if (Math.abs(scrollY - y) > 1) scrollTo(0, y);
+  setCredit();
+}
+addEventListener('venivi:data', ev => softRefresh(ev.detail));
+addEventListener('venivi:checked', setCredit);
+
+boot();
+startLive();
