@@ -1,5 +1,5 @@
 """Connecteurs autorisés, normalisation et publication atomique. Python 3.9+."""
-import argparse, csv, datetime as dt, gzip, hashlib, io, json, os, pathlib, re, time, unicodedata, urllib.request, urllib.parse
+import argparse, csv, urllib.error, datetime as dt, gzip, hashlib, io, json, os, pathlib, re, time, unicodedata, urllib.request, urllib.parse
 from zoneinfo import ZoneInfo
 _HERE = pathlib.Path(__file__).resolve().parent
 ROOT = _HERE if (_HERE/'index.html').exists() else _HERE.parent  # ingestion/sync.py (rangé) ou sync.py à la racine
@@ -428,15 +428,37 @@ def fever_catalogs(sid,token):
     ids=[str(c.get('Id')) for c in cats if 'uk' not in fold(str(c.get('Name') or '')).split()]
     return ids or ['15532']
 
-def fever_items(sid,token):
+def fever_items(sid,token,mode_out=None):
+    # Plusieurs façons de demander, de la plus légère à la plus lourde : Impact refuse certains filtres selon les comptes (erreur 400).
     rows=[]
     for cid in fever_catalogs(sid,token):
-        path='/Mediapartners/%s/Catalogs/%s/Items'%(sid,cid); params={'Query':"ParentName = 'Ile-de-France'",'PageSize':1000}
-        for _ in range(50):
-            data=impact_get(path,sid,token,params); rows.extend(data.get('Items') or [])
-            nxt=data.get('@nextpageuri') or data.get('NextPageUri') or ''
-            if not nxt: break
-            path=nxt; params=None; time.sleep(.3)
+        path='/Mediapartners/%s/Catalogs/%s/Items'%(sid,cid); idf="ParentName = 'Ile-de-France'"
+        tries=[('filtre+pages',path,{'Query':idf,'PageSize':1000}),('filtre',path,{'Query':idf}),
+               ('recherche',('/Mediapartners/%s/Catalogs/ItemSearch'%sid),{'Query':"CatalogId = '%s' AND ParentName = 'Ile-de-France'"%cid,'PageSize':1000}),
+               ('tout',path,{'PageSize':1000}),('tout-simple',path,None)]
+        last=None
+        for mode,p0,params in tries:
+            try: got=impact_pages(p0,sid,token,params)
+            except urllib.error.HTTPError as ex:
+                if ex.code!=400: raise
+                last=ex; continue
+            rows.extend(got)
+            if mode_out is not None: mode_out.append(mode)
+            break
+        else:
+            raise last
+    return rows
+
+def impact_pages(path,sid,token,params):
+    rows=[]; page=1
+    for _ in range(500):
+        data=impact_get(path,sid,token,params); items=data.get('Items') or []; rows.extend(items)
+        nxt=data.get('@nextpageuri') or data.get('NextPageUri') or ''
+        if nxt: path=nxt; params=None
+        elif params and 'PageSize' in params and len(items)>=int(params['PageSize']) and str(data.get('@page') or '')!=str(data.get('@numpages') or '-'):
+            page+=1; params=dict(params,Page=page)
+        else: break
+        time.sleep(.25)
     return rows
 
 def fv(r,*names):
@@ -483,10 +505,13 @@ def attach_fever(events,now):
     sid=os.environ.get('IMPACT_ACCOUNT_SID'); token=os.environ.get('IMPACT_AUTH_TOKEN')
     if not sid or not token: return {'name':'fever','status':'not_configured'}
     try:
-        items=fever_items(sid,token); return fever_merge(events,fever_rows(items,now),now,len(items))
+        mode=[]; items=fever_items(sid,token,mode); st=fever_merge(events,fever_rows(items,now),now,len(items)); st['mode']=(mode or ['?'])[0]; return st
     except Exception as ex:
-        code=getattr(ex,'code',None)  # 401 : codes refusés ; 403 : droits « Catalogs » non cochés
-        return {'name':'fever','status':'error','message':type(ex).__name__+(' %s'%code if code else ''),'attemptedAt':now.isoformat()}
+        code=getattr(ex,'code',None)  # 400 : demande refusée ; 401 : codes refusés ; 403 : droits « Catalogs » non cochés
+        detail=''
+        try: detail=re.sub(r'\s+',' ',ex.read().decode('utf-8','replace'))[:200] if code else ''
+        except Exception: pass
+        return {'name':'fever','status':'error','message':type(ex).__name__+(' %s'%code if code else ''),'detail':detail,'attemptedAt':now.isoformat()}
 
 def fever_merge(events,rows,now,received=0):
     offers={}

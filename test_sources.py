@@ -123,4 +123,25 @@ class FeverTest(unittest.TestCase):
         self.assertIn('/Catalogs/15532/Items', seen[1].full_url); self.assertEqual(len(seen), 2)  # pas le catalogue UK
         self.assertIn('ParentName', sync.urllib.parse.unquote_plus(seen[1].full_url))
 
+class FeverFallbackTest(unittest.TestCase):
+    def test_400_then_simpler_request(self):
+        import io, urllib.error
+        calls = []
+        def op(req, timeout=0):
+            calls.append(req.full_url)
+            if req.full_url.endswith('/Catalogs'): return Resp(json.dumps({'Catalogs': [{'Id': 15532, 'Name': '2024 Impact Catalog', 'AdvertiserName': 'Fever'}]}).encode())
+            if 'PageSize' in req.full_url and 'Query' in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 400, 'Bad Request', {}, io.BytesIO(b'{"Message":"PageSize not allowed"}'))
+            return Resp(json.dumps({'Items': [FeverTest.api_row(FeverTest())], '@nextpageuri': ''}).encode())
+        with mock.patch.dict(os.environ, {'IMPACT_ACCOUNT_SID': 'IRabc', 'IMPACT_AUTH_TOKEN': 'tok'}, clear=True), \
+             mock.patch('urllib.request.urlopen', side_effect=op), mock.patch.object(sync.time, 'sleep', lambda s: None):
+            st = sync.attach_fever([], NOW)
+        self.assertEqual((st['status'], st['mode'], st['added']), ('ok', 'filtre', 1))
+    def test_error_detail_kept(self):
+        import io, urllib.error
+        def op(req, timeout=0): raise urllib.error.HTTPError(req.full_url, 403, 'Forbidden', {}, io.BytesIO(b'{"Message":"Access denied to Catalogs"}'))
+        with mock.patch.dict(os.environ, {'IMPACT_ACCOUNT_SID': 'IRabc', 'IMPACT_AUTH_TOKEN': 'tok'}, clear=True), mock.patch('urllib.request.urlopen', side_effect=op):
+            st = sync.attach_fever([], NOW)
+        self.assertEqual(st['message'], 'HTTPError 403'); self.assertIn('Access denied', st['detail'])
+
 if __name__ == '__main__': unittest.main()
