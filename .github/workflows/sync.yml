@@ -33,6 +33,8 @@ jobs:
           TICKETMASTER_KEY: ${{ secrets.TICKETMASTER_KEY }}
           AWIN_BILLETREDUC_FEED: ${{ secrets.AWIN_BILLETREDUC_FEED }}
           AWIN_FNAC_FEED: ${{ secrets.AWIN_FNAC_FEED }}
+          IMPACT_ACCOUNT_SID: ${{ secrets.IMPACT_ACCOUNT_SID }}
+          IMPACT_AUTH_TOKEN: ${{ secrets.IMPACT_AUTH_TOKEN }}
           OPENAGENDA_KEY: ${{ secrets.OPENAGENDA }}
           OPENAGENDA_UIDS: ${{ vars.OPENAGENDA_UIDS }}
         # Une source en échec garde son ancien cache : on publie quand même les autres.
