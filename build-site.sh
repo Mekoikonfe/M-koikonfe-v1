@@ -5,7 +5,7 @@
 set -euo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"; [ -f "$D/index.html" ] || D="$(dirname "$D")"; cd "$D"  # scripts/build-site.sh ou à la racine
 rm -rf dist && mkdir -p dist/data
-cp index.html _headers og.png icon.svg apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest migration.js coup-de-coeur.js dist/
+cp index.html _headers og.png icon.svg apple-touch-icon.png icon-192.png icon-512.png icon-maskable-512.png manifest.webmanifest migration.js intro.js coup-de-coeur.js dist/
 cp data/catalog.js dist/data/
 [ -f data/tours.js ] && cp data/tours.js dist/data/ || echo "tours.js absent : la recherche d'artiste hors Île-de-France attendra la prochaine synchronisation"
 ESB="npx --yes esbuild@0.24.2"
@@ -14,6 +14,7 @@ if $ESB --version >/dev/null 2>&1; then
   $ESB venivi.css --minify --outfile=dist/venivi.css --log-level=warning
   $ESB atropos.min.css --minify --outfile=dist/atropos.min.css --log-level=warning
   $ESB migration.js --minify --outfile=dist/migration.js --allow-overwrite --log-level=warning
+  $ESB intro.js --minify --outfile=dist/intro.js --allow-overwrite --log-level=warning
   $ESB coup-de-coeur.js --minify --outfile=dist/coup-de-coeur.js --allow-overwrite --log-level=warning
 else
   # Secours : fichiers tels quels (le site fonctionne de la même façon).

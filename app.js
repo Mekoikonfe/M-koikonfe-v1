@@ -7,7 +7,7 @@ const { S, esc } = E;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FINE = matchMedia('(pointer: fine)').matches;
 const FORMSPREE_URL = 'https://formspree.io/f/xaeoyqzb';
-const VERSION = 'V23.1';
+const VERSION = 'V24';
 
 /* ---------- Icônes (traits) ---------- */
 const ICONS = {
@@ -92,6 +92,38 @@ function vTicket(x) {
     </div></div></div></div></div></div></a>`;
 }
 
+/* ---------- Newsletter (Brevo) : sans compte, seule l'adresse e-mail est envoyée, avec double confirmation ---------- */
+const BREVO_FORM = 'https://449155e1.sibforms.com/serve/MUIFABnwAH1eGG8V-Oyhsfucs7x-tf7Qgc2R9lWhkkY4TOtjdHUdMpFifeWcje-_eOQEQNvlAY3zvAbi8Dzm-U0AXOda47JUyudm2F_-t09KD6vQ4MmlI77biUf0FVvEiq2meqaFyJ82rUA2cVMKlaavgkS3TyXUIb1Qe2DhmRdvI7f8_MgwhOvR0--DLMs-AnMRjBvORdFvLD07SA==';
+const emailOk = v => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v || '').trim());
+async function subscribe(email) {
+  try {
+    // Réponse illisible depuis le site (no-cors) : l'envoi part, Brevo envoie le mail de confirmation.
+    await fetch(BREVO_FORM, { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ EMAIL: email.trim(), email_address_check: '', locale: 'fr', html_type: 'simple' }) });
+    S.news = { at: E.iso(E.today) }; E.save(); // l'adresse elle-même n'est pas gardée sur l'appareil
+    return true;
+  } catch { return false; }
+}
+function newsBox(where) {
+  if (S.news) return '';
+  return `<section class="panel news" aria-labelledby="news-t-${where}"><h2 class="h2" id="news-t-${where}">Nos idées du week-end, <em>chaque jeudi</em></h2>
+    <p class="muted">Une newsletter par semaine, sans pub. Pas de compte, juste votre e-mail. Désinscription en un clic.</p>
+    <form class="news-form" data-news novalidate><label class="sr" for="news-${where}">Votre adresse e-mail</label>
+      <div class="askrow"><input type="email" id="news-${where}" name="email" placeholder="votre@email.fr" autocomplete="email" inputmode="email" required><button class="btn go">Je m’inscris</button></div>
+      <label class="check"><input type="checkbox" name="ok" required> J’accepte de recevoir la newsletter Venivi.</label>
+      <p class="hint" role="status"></p></form></section>`;
+}
+document.addEventListener('submit', async ev => {
+  const f = ev.target.closest && ev.target.closest('form[data-news]'); if (!f) return;
+  ev.preventDefault();
+  const email = f.email.value.trim(), msg = f.querySelector('[role=status]');
+  if (!emailOk(email)) { msg.textContent = 'Adresse e-mail incomplète.'; f.email.focus(); return; }
+  if (!f.ok.checked) { msg.textContent = 'Cochez la case pour accepter la newsletter.'; return; }
+  msg.textContent = 'Envoi…';
+  const ok = await subscribe(email);
+  if (ok) f.closest('.news').innerHTML = '<h2 class="h2">Merci&nbsp;!</h2><p class="muted">Confirmez votre inscription en cliquant sur le lien du mail que nous venons de vous envoyer.</p>';
+  else msg.textContent = 'Envoi impossible pour l’instant. Vérifiez votre connexion et réessayez.';
+});
+
 /* ---------- Questionnaire ---------- */
 const STEP_META = [
   ['Admission', 'Votre prochaine sortie <em>commence ici.</em>', 'Cinq questions rapides, puis des idées de sorties pour chaque jour : spectacles, concerts, expositions, à deux, entre amis ou avec les enfants.'],
@@ -106,7 +138,7 @@ function stepValid(i) {
   if (i === 0) return draft.city.trim().length > 1;
   if (i === 1) return draft.types.length > 0;
   if (i === 3) return draft.who.length > 0;
-  if (i === 4) return !!draft.budget;
+  if (i === 4) return !!draft.budget && (!draft.mail || (emailOk(draft.mail) && draft.mailOk));
   return true;
 }
 const pressed = (arr, v) => arr.includes(v) ? 'true' : 'false';
@@ -131,7 +163,11 @@ function stepBody(i) {
   return `
     <div class="agroup"><small>Quand sortez-vous d’habitude ?</small><div class="chips">${E.MOMENTS.map(([k, t]) => `<button type="button" class="chip" data-mom="${k}" aria-pressed="${pressed(draft.moments, k)}">${esc(t)}</button>`).join('')}</div></div>
     <div class="agroup"><small>Budget spectacle par personne</small><div class="chips">${E.BUDGET.map(([k, t]) => `<button type="button" class="chip" data-bud="${k}" aria-pressed="${draft.budget === k}">${esc(t)}</button>`).join('')}</div>
-    <p class="hint">Un plafond, pas un minimum : les petits prix restent proposés. « Pas de limite » : aucun plafond. Les prix inconnus restent à vérifier.</p></div>`;
+    <p class="hint">Un plafond, pas un minimum : les petits prix restent proposés. « Pas de limite » : aucun plafond. Les prix inconnus restent à vérifier.</p></div>
+    ${editing || S.news ? '' : `<div class="agroup news-onb"><small>Nos idées du week-end, chaque jeudi (facultatif)</small>
+      <label class="sr" for="f-mail">Votre adresse e-mail</label><input class="input" id="f-mail" type="email" placeholder="votre@email.fr" value="${esc(draft.mail || '')}" autocomplete="email" inputmode="email">
+      <label class="check"><input type="checkbox" id="f-ok" ${draft.mailOk ? 'checked' : ''}> J’accepte de recevoir la newsletter Venivi. Désinscription en un clic.</label>
+      <p class="hint" id="mail-hint">Laissez vide si vous ne voulez pas de newsletter : Venivi marche aussi sans.</p></div>`}`;
 }
 function onboardingView() {
   const i = onbStep, m = STEP_META[i];
@@ -158,6 +194,10 @@ function bindOnboarding() {
   const name = $('#f-name'); if (name) name.oninput = () => { draft.name = name.value.trim(); };
   const city = $('#f-city'); if (city) city.oninput = () => { draft.city = city.value; $$('[data-city]').forEach(b => b.setAttribute('aria-pressed', b.dataset.city === city.value)); refresh(); };
   const age = $('#f-age'); if (age) age.onchange = () => { draft.ageBand = age.value; };
+  const mail = $('#f-mail'), ok = $('#f-ok'), mh = $('#mail-hint');
+  const mailHint = () => { if (!mh) return; mh.textContent = !draft.mail ? 'Laissez vide si vous ne voulez pas de newsletter : Venivi marche aussi sans.' : !emailOk(draft.mail) ? 'Adresse incomplète.' : !draft.mailOk ? 'Cochez la case pour vous inscrire, ou videz le champ.' : 'Parfait : un mail de confirmation vous attend après.'; };
+  if (mail) mail.oninput = () => { draft.mail = mail.value.trim(); mailHint(); refresh(); };
+  if (ok) ok.onchange = () => { draft.mailOk = ok.checked; mailHint(); refresh(); };
   f.addEventListener('click', ev => {
     const b = ev.target.closest('button'); if (!b) return;
     const d = b.dataset; let rerender = false;
@@ -183,7 +223,12 @@ function bindOnboarding() {
     draft.city = E.cityOf(draft.city);
     if (editing) { Object.assign(S, draft); E.save(); editing = false; toast('Profil mis à jour'); location.hash = '#profil'; return; }
     if (onbStep < 4) goStep(onbStep + 1, 1);
-    else { Object.assign(S, draft, { done: true }); E.save(); tearOut(() => { location.hash = '#accueil'; route(); }); }
+    else {
+      const { mail: m, mailOk: mo, ...rest } = draft;
+      Object.assign(S, rest, { done: true }); E.save();
+      if (m && mo) subscribe(m).then(ok => toast(ok ? 'Inscription envoyée : confirmez-la dans le mail que nous venons de vous envoyer' : 'Inscription à la newsletter impossible pour l’instant, réessayez depuis votre profil'));
+      tearOut(() => { location.hash = '#accueil'; route(); });
+    }
   };
 }
 /* Déchirer le billet, puis imprimer le suivant. */
@@ -235,7 +280,8 @@ function homeView() {
     <div class="section-head on-bg"><h2 class="h2">On sort <em>avec qui&nbsp;?</em></h2></div>
     <div class="occ" role="group" aria-label="Avec qui">${E.WHO.map(w => `<button type="button" data-occ="${w.id}" aria-pressed="${home.occ === w.id}"><b>${esc(w.g)}</b><span>${esc(w.short)}</span></button>`).join('')}</div>
     <div class="chips when on-bg" role="group" aria-label="Quand">${Object.entries(E.WHEN).map(([k, w]) => `<button type="button" class="chip" data-when="${k}" aria-pressed="${home.when === k}">${w.t}</button>`).join('')}</div>
-    <div id="ideas-zone">${ideasZone()}</div>`;
+    <div id="ideas-zone">${ideasZone()}</div>
+    ${newsBox('home')}`;
 }
 function ideasZone() {
   const id = E.ideas(home.occ, home.when, 40);
@@ -281,7 +327,8 @@ function searchHtml(raw) {
     ${ideas.length ? `<div class="section-head on-bg"><h2 class="h2">${names.length ? 'Et aussi' : 'Nos idées'} <em>pour vous</em></h2><span class="count">${ideas.length} idée${ideas.length > 1 ? 's' : ''}</span></div>
       ${bits.length ? `<p class="filters-note" style="margin:-6px 0 12px">On a compris : ${esc(bits.join(' · '))}</p>` : ''}${names.length ? '' : note}
       <div class="list two">${ideas.slice(0, 16).map(rowTicket).join('')}</div>` : ''}
-    <p style="margin-top:12px"><button class="btn ghost" id="share" data-url="${esc(share)}" style="color:var(--on-bg-2)">Partager cette recherche ↗</button></p>`;
+    <p style="margin-top:12px"><button class="btn ghost" id="share" data-url="${esc(share)}" style="color:var(--on-bg-2)">Partager cette recherche ↗</button></p>
+    ${newsBox('search')}`;
 }
 /* ---------- Tournées : un artiste sans date en Île-de-France → ses prochaines dates ailleurs en France ---------- */
 let toursState = ''; // '' | 'cours' | 'ok' | 'ko'
@@ -544,13 +591,14 @@ function profileView() {
     <div class="stack">
       <section><h2 class="h2 on-bg" style="margin-bottom:12px">Ce qui guide <em>vos idées</em></h2>
         <div class="prefs">${lines.map(([k, v, s]) => `<div class="line"><small>${k}</small><span>${esc(v)}</span><button type="button" data-edit="${s}">Modifier</button></div>`).join('')}</div></section>
+      ${S.news ? `<section class="panel"><h2 class="h2">Newsletter</h2><p class="hint">Inscription envoyée le ${esc(E.fmt(new Date(S.news.at + 'T12:00:00'), { day: 'numeric', month: 'long' }))}. Pensez à confirmer dans le mail reçu. Pour vous désinscrire : le lien en bas de chaque newsletter.</p></section>` : newsBox('profil')}
       <section class="panel"><h2 class="h2">Votre avis</h2>
         <form id="avis" class="stack" style="gap:12px"><label class="field"><span>Ce que vous aimez</span><textarea class="input" name="aime" rows="2"></textarea></label>
           <label class="field"><span>Ce qui manque</span><textarea class="input" name="manque" rows="2"></textarea></label>
           <input type="hidden" name="prenom" value="${esc(S.name)}"><input type="hidden" name="page" value="profil">
           <button class="btn ink">Envoyer</button><p class="hint" id="avis-msg" role="status"></p></form></section>
       <section class="panel"><h2 class="h2">Vos données</h2>
-        <p class="hint">Préférences, favoris et sorties restent sur cet appareil. Aucun compte, rien n’est envoyé.</p>
+        <p class="hint">Préférences, favoris et sorties restent sur cet appareil, sans compte. Seule votre adresse e-mail, si vous vous inscrivez à la newsletter, est transmise à notre outil d’envoi (Brevo).</p>
         <div class="chips"><button type="button" class="btn line small" id="theme">Thème : ${({ '': 'auto', light: 'clair', dark: 'nuit' })[document.documentElement.dataset.theme || '']}</button>
           <button type="button" class="btn ghost small" id="erase">Effacer mes données de cet appareil</button></div>
         <button type="button" class="btn ghost small" id="redo" style="justify-self:start">Refaire le questionnaire</button></section>

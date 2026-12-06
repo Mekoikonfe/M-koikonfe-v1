@@ -203,7 +203,7 @@ export const hhmm = t => (t || '').replace(':', 'h');
 
 /* ---------- Profil ---------- */
 export const KEY = 'venivi-v19'; // inchangée : les profils existants restent valides
-export const DEFAULT = { name: '', city: '', ageBand: '', types: [], styles: [], artists: [], who: [], ages: [], moments: [], budget: '', envie: 'any', boost: {}, venues: [], went: [], favs: [], seen: [], done: false };
+export const DEFAULT = { name: '', city: '', ageBand: '', types: [], styles: [], artists: [], who: [], ages: [], moments: [], budget: '', envie: 'any', boost: {}, venues: [], went: [], favs: [], seen: [], news: null, done: false };
 export const S = structuredClone(DEFAULT);
 
 export function load() {
