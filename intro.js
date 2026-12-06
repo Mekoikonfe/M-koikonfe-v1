@@ -38,13 +38,15 @@
       + '<p class="vv-hint">Touchez le billet pour entrer</p>';
     document.body.appendChild(o);
     var btn = o.querySelector('button');
+    var key;
     var open = function () {
+      document.removeEventListener('keydown', key);
       if (o.classList.contains('torn')) return;
       sound(); done(); o.classList.add('torn');
       setTimeout(function () { o.remove(); }, 1000);
     };
     btn.addEventListener('click', open);
-    var key = function (e) { if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); document.removeEventListener('keydown', key); open(); } };
+    key = function (e) { if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
     document.addEventListener('keydown', key);
   }
   if (document.body) mount(); else document.addEventListener('DOMContentLoaded', mount);
