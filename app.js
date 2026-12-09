@@ -7,7 +7,7 @@ const { S, esc } = E;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FINE = matchMedia('(pointer: fine)').matches;
 const FORMSPREE_URL = 'https://formspree.io/f/xaeoyqzb';
-const VERSION = 'V24';
+const VERSION = 'V25';
 
 /* ---------- Icônes (traits) ---------- */
 const ICONS = {
@@ -123,6 +123,113 @@ document.addEventListener('submit', async ev => {
   if (ok) f.closest('.news').innerHTML = '<h2 class="h2">Merci&nbsp;!</h2><p class="muted">Confirmez votre inscription en cliquant sur le lien du mail que nous venons de vous envoyer.</p>';
   else msg.textContent = 'Envoi impossible pour l’instant. Vérifiez votre connexion et réessayez.';
 });
+
+/* ---------- V25 : transfert de profil, agenda, installation, hors connexion ---------- */
+// Transfert : le profil voyage dans le lien (partie après #, jamais envoyée au serveur).
+const TKEYS = ['name', 'city', 'ageBand', 'types', 'styles', 'artists', 'venues', 'who', 'ages', 'moments', 'budget', 'envie', 'favs', 'went', 'news'];
+const b64u = str => btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = str => decodeURIComponent(escape(atob(str.replace(/-/g, '+').replace(/_/g, '/'))));
+function transferLink() {
+  const o = { v: 1 };
+  for (const k of TKEYS) { const v = S[k]; if (v == null || (Array.isArray(v) && !v.length) || v === '') continue; o[k] = Array.isArray(v) ? v.slice(-60) : v; }
+  return 'https://venivi.fr/#transfert=' + b64u(JSON.stringify(o));
+}
+function transferMail() {
+  return 'mailto:?subject=' + encodeURIComponent('Mon profil Venivi') + '&body=' + encodeURIComponent('Ouvrez ce lien sur votre autre appareil pour retrouver votre profil Venivi :\n\n' + transferLink());
+}
+function importTransfer() {
+  const h = location.hash; if (!h.startsWith('#transfert=')) return;
+  try {
+    const o = JSON.parse(unb64u(h.slice(11)));
+    if (!o || o.v !== 1) throw 0;
+    const had = S.done;
+    for (const k of TKEYS) {
+      if (!(k in o)) continue;
+      if (Array.isArray(o[k]) && Array.isArray(S[k]) && had) S[k] = [...new Set([...S[k], ...o[k].map(String)])];
+      else if (Array.isArray(o[k])) S[k] = o[k].map(String).slice(0, 200);
+      else if (typeof o[k] === 'string' || (k === 'news' && typeof o[k] === 'object')) S[k] = o[k];
+    }
+    S.done = true; E.save();
+    history.replaceState(null, '', location.pathname + '#accueil');
+    setTimeout(() => toast(had ? 'Profil reçu : favoris et artistes ajoutés à ceux de cet appareil' : 'Profil récupéré : bienvenue ' + (S.name || '') + ' !'), 900);
+  } catch { history.replaceState(null, '', location.pathname + '#accueil'); setTimeout(() => toast('Lien de transfert illisible'), 900); }
+}
+let qrLoading = null;
+function loadQr() { return qrLoading || (qrLoading = new Promise((ok, ko) => { const sc = document.createElement('script'); sc.src = 'qrcode.js?v=25'; sc.onload = () => ok(window.qrcode); sc.onerror = ko; document.head.append(sc); })); }
+async function showQr() {
+  const box = $('#qr-box'); if (!box) return;
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false; box.innerHTML = '<p class="hint">Préparation du QR code…</p>';
+  try {
+    const qrcode = await loadQr(); const q = qrcode(0, 'L'); q.addData(transferLink()); q.make();
+    box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 4, scalable: true, alt: 'QR code de votre profil Venivi' }) + '<p class="hint">Ouvrez l’appareil photo de votre autre téléphone et visez ce code.</p>';
+  } catch { box.innerHTML = '<p class="hint">QR code indisponible : utilisez « Copier le lien ».</p>'; }
+}
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } }
+
+// Agenda : fichier .ics (iPhone, Outlook, Android) avec rappel la veille, ou Google Agenda.
+const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/[,;]/g, m => '\\' + m).replace(/\r?\n/g, '\\n');
+function slot(e, d) {
+  const t = e.times[d] || ''; const day = d.replace(/-/g, '');
+  if (!t) return { allDay: true, start: day, end: E.iso(new Date(new Date(d + 'T12:00:00').getTime() + 864e5)).replace(/-/g, '') };
+  const [h, m] = t.split(':').map(Number); const end = new Date(2000, 0, 1, h + 2, m);
+  return { allDay: false, start: day + 'T' + t.replace(':', '') + '00', end: day + 'T' + String(end.getHours()).padStart(2, '0') + String(end.getMinutes()).padStart(2, '0') + '00' };
+}
+function downloadIcs(e, d) {
+  const s = slot(e, d), where = [e.venue, e.address, e.city].filter(Boolean).join(', ');
+  const link = 'https://venivi.fr/#fiche-' + e.id;
+  const dt = (k, v) => s.allDay ? `${k};VALUE=DATE:${v}` : `${k};TZID=Europe/Paris:${v}`;
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Venivi//FR', 'CALSCALE:GREGORIAN', 'BEGIN:VEVENT',
+    'UID:' + e.id + '-' + d + '@venivi.fr', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, ''),
+    dt('DTSTART', s.start), dt('DTEND', s.end), 'SUMMARY:' + icsEsc(e.t), 'LOCATION:' + icsEsc(where),
+    'DESCRIPTION:' + icsEsc((e.times[d] ? '' : 'Horaire à vérifier. ') + 'Fiche Venivi : ' + link), 'URL:' + link,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc('Demain : ' + e.t), 'TRIGGER:-P1D', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+  a.download = 'venivi-' + e.t.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) + '.ics';
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function gcalUrl(e, d) {
+  const s = slot(e, d);
+  return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: e.t, dates: s.start + '/' + s.end, ctz: 'Europe/Paris',
+    location: [e.venue, e.address, e.city].filter(Boolean).join(', '), details: 'Fiche Venivi : https://venivi.fr/#fiche-' + e.id }).toString();
+}
+
+// Installation : bouton natif (Android, ordinateur) ou mode d'emploi (iPhone), à partir de la 2e visite ou d'un favori.
+let installEvt = null;
+addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); installEvt = ev; const z = $('#install-zone'); if (z) z.innerHTML = installCard(); });
+addEventListener('appinstalled', () => { installEvt = null; const z = $('#install-zone'); if (z) z.innerHTML = ''; toast('Venivi est installé sur votre écran d’accueil'); });
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function countVisit() { try { if (!sessionStorage.getItem('venivi-s')) { sessionStorage.setItem('venivi-s', '1'); localStorage.setItem('venivi-visits', String(+(localStorage.getItem('venivi-visits') || 0) + 1)); } } catch { } }
+function installCard() {
+  if (standalone()) return '';
+  let visits = 0, later = 0; try { visits = +(localStorage.getItem('venivi-visits') || 0); later = +(localStorage.getItem('venivi-install-later') || 0); } catch { }
+  if (Date.now() - later < 14 * 864e5) return '';
+  if (visits < 2 && !S.favs.length) return '';
+  const ios = isIOS() && !installEvt;
+  if (!installEvt && !ios) return '';
+  return `<section class="panel install"><h2 class="h2">Venivi sur votre <em>écran d’accueil</em></h2>
+    ${ios ? `<p class="muted">Touchez <svg class="ios-share" viewBox="0 0 24 24" aria-label="Partager" role="img"><path d="M12 3v12M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> <b>Partager</b>, puis <b>Sur l’écran d’accueil</b>. Venivi s’ouvrira comme une appli, même sans réseau.</p>`
+      : `<p class="muted">Une icône, une ouverture instantanée, et vos idées même sans réseau.</p>`}
+    <div class="chips">${ios ? '' : '<button type="button" class="btn go" data-install>Installer Venivi</button>'}<button type="button" class="btn ghost small" data-install-later>Plus tard</button></div></section>`;
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-install],[data-install-later]'); if (!b) return;
+  const z = $('#install-zone');
+  if (b.hasAttribute('data-install') && installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => ({})); installEvt = null; if (r.outcome !== 'accepted' && z) z.innerHTML = ''; }
+  else { try { localStorage.setItem('venivi-install-later', String(Date.now())); } catch { } if (z) z.innerHTML = ''; }
+});
+
+// Hors connexion : l'appli et le dernier agenda restent disponibles (service worker), avec un bandeau.
+function registerSW() { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => { }); }
+function watchOnline() {
+  const show = () => {
+    let bar = $('#offline'); if (navigator.onLine) { if (bar) bar.remove(); return; }
+    if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.setAttribute('role', 'status'); document.body.append(bar); }
+    bar.textContent = 'Hors connexion : agenda du ' + E.catalogDate() + '. Les liens de réservation reviendront avec le réseau.';
+  };
+  addEventListener('online', show); addEventListener('offline', show); show();
+}
 
 /* ---------- Questionnaire ---------- */
 const STEP_META = [
@@ -272,7 +379,7 @@ function homeView() {
       <div id="guichet-body">${guichetBody()}</div>
     </section>
     <div id="ask-out"></div>
-    ${far}${coeurHtml}
+    ${far}<div id="install-zone">${installCard()}</div>${coeurHtml}
     ${fy.length ? `<div class="section-head on-bg"><h2 class="h2">Pour vous${S.name ? ', <em>' + esc(S.name) + '</em>' : ''}</h2><span class="count">${fy.length} billets</span></div>
     <div class="rail">${fy.map(vTicket).join('')}</div>` : ''}
     ${bientot.length ? `<div class="section-head on-bg"><h2 class="h2">À voir <em>bientôt</em></h2><span class="count">artistes et salles suivis</span></div>
@@ -539,6 +646,7 @@ function detailView(id) {
         ${best ? `<a class="btn go" href="${esc(best.url)}" target="_blank" rel="sponsored noopener">Réserver sur ${esc(best.label)}${euros(best.price)} ↗</a>${rest.map(o => `<a class="btn line" href="${esc(o.url)}" target="_blank" rel="sponsored noopener">Aussi sur ${esc(o.label)}${euros(o.price)} ↗</a>`).join('')}`
           : e.src ? `<a class="btn go" href="${esc(e.src)}" target="_blank" rel="noopener">Billets et infos ↗</a>` : ''}
         <button type="button" class="btn ${fav ? 'ink' : 'line'}" id="fav">${fav ? '✓ Poinçonné' : 'Poinçonner · favori'}</button>
+        ${nd ? `<button type="button" class="btn line" id="ics">Ajouter à mon agenda</button><a class="btn ghost small" href="${esc(gcalUrl(e, nd))}" target="_blank" rel="noopener">Google Agenda ↗</a>` : ''}
         <a class="btn line" href="${esc(E.restoUrl(e))}" target="_blank" rel="noopener">Restaurants autour ↗</a>
         <button type="button" class="btn line" id="follow">${follows ? '✓ Salle suivie' : 'Suivre ' + esc(e.venue)}</button>
         <button type="button" class="btn ghost" id="went">${went ? '✓ J’y suis allé·e' : 'J’y suis allé·e'}</button>
@@ -559,6 +667,7 @@ function bindDetail(id) {
       if (add) { toast('Poinçonné : ajouté à votre pochette'); const p = $('#punch'); if (p && !REDUCED) animate(p, { scale: [0, 1], rotate: [-40, 0], duration: 900, ease: 'outElastic(1, .5)' }); }
     }
     if (b.id === 'follow') { const e = E.byId.get(id); const i = S.venues.indexOf(e.venue); i < 0 ? S.venues.push(e.venue) : S.venues.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); if (i < 0) toast('Vous suivez ' + e.venue); }
+    if (b.id === 'ics') { const e = E.byId.get(id); downloadIcs(e, E.nextDate(e)); toast('Ouvrez le fichier pour l’ajouter à votre agenda (rappel la veille)'); return; }
     if (b.id === 'went') { const i = S.went.indexOf(id); i < 0 ? S.went.push(id) : S.went.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); }
   };
 }
@@ -597,6 +706,12 @@ function profileView() {
           <label class="field"><span>Ce qui manque</span><textarea class="input" name="manque" rows="2"></textarea></label>
           <input type="hidden" name="prenom" value="${esc(S.name)}"><input type="hidden" name="page" value="profil">
           <button class="btn ink">Envoyer</button><p class="hint" id="avis-msg" role="status"></p></form></section>
+      <section class="panel"><h2 class="h2">Sur un autre appareil</h2>
+        <p class="hint">Retrouvez votre profil, vos favoris et vos artistes sur un autre téléphone ou ordinateur, sans compte. Le lien contient votre profil : Venivi ne le garde nulle part.</p>
+        <div class="chips"><button type="button" class="btn line small" id="qr-show">Afficher mon QR code</button>
+          <button type="button" class="btn ghost small" id="qr-copy">Copier le lien</button>
+          <a class="btn ghost small" id="qr-mail" href="${esc(transferMail())}">M’envoyer le lien par e-mail</a></div>
+        <div id="qr-box" class="qr-box" hidden></div></section>
       <section class="panel"><h2 class="h2">Vos données</h2>
         <p class="hint">Préférences, favoris et sorties restent sur cet appareil, sans compte. Seule votre adresse e-mail, si vous vous inscrivez à la newsletter, est transmise à notre outil d’envoi (Brevo).</p>
         <div class="chips"><button type="button" class="btn line small" id="theme">Thème : ${({ '': 'auto', light: 'clair', dark: 'nuit' })[document.documentElement.dataset.theme || '']}</button>
@@ -610,6 +725,8 @@ function bindProfile() {
     const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
     if (d.envie) { S.envie = d.envie; E.save(); $$('[data-envie]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
     else if (d.edit) { location.hash = '#modifier-' + d.edit; }
+    else if (b.id === 'qr-show') { showQr(); }
+    else if (b.id === 'qr-copy') { copyText(transferLink()).then(ok => toast(ok ? 'Lien copié : ouvrez-le sur votre autre appareil' : 'Copie impossible, utilisez le QR code')); }
     else if (d.unvenue) { S.venues = S.venues.filter(v => v !== d.unvenue); E.save(); paint(profileView(), bindProfile, false); }
     else if (b.id === 'theme') { const cur = document.documentElement.dataset.theme || ''; const nx = { '': 'dark', dark: 'light', light: '' }[cur]; if (nx) document.documentElement.dataset.theme = nx; else delete document.documentElement.dataset.theme; try { localStorage.setItem('venivi-theme', nx); } catch { } paint(profileView(), bindProfile, false); }
     else if (b.id === 'erase') {
@@ -681,6 +798,8 @@ function route() {
 /* ---------- Démarrage ---------- */
 function boot() {
   E.load();
+  importTransfer();
+  countVisit();
   try { const t = localStorage.getItem('venivi-theme'); if (t) document.documentElement.dataset.theme = t; } catch { }
   const d = E.today;
   $('#daypill').innerHTML = `<b>${d.getDate()}</b>${esc(E.fmt(d, { weekday: 'short' }).replace('.', ''))} · ${esc(E.fmt(d, { month: 'short' }).replace('.', ''))}`;
@@ -690,6 +809,7 @@ function boot() {
   $('#side-nav').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${TAB_ICONS[k]}</svg>${t}</a>`).join('');
   addEventListener('hashchange', route);
   route();
+  registerSW(); watchOnline();
   if (FINE && !REDUCED) import('./lenis.mjs').then(({ default: Lenis }) => { window.__lenis = new Lenis({ autoRaf: true, lerp: .12 }); }).catch(() => { });
 }
 /* ---------- Agenda en direct : mise à jour silencieuse ---------- */
