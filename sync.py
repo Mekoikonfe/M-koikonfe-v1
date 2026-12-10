@@ -675,7 +675,10 @@ def browser_catalog(result):
         x={'k':e['key'],'t':e['title'],'c':e['category'],'v':e.get('venue',''),'ci':e.get('city','')}
         d=e.get('description') or ''
         if len(d)>300: d=d[:300].rsplit(' ',1)[0]+'…'  # la fiche complète reste sur le site source
-        for short,val in (('a',e.get('artists')),('d',d),('ad',e.get('address')),('s',s_),('r',r_),('o',e.get('offers')),('p',e.get('priceText'))):
+        g=e.get('geo') or {}
+        try: g=[round(float(g['lat']),4),round(float(g['lon']),4)]
+        except (KeyError,TypeError,ValueError): g=None
+        for short,val in (('a',e.get('artists')),('d',d),('ad',e.get('address')),('g',g),('s',s_),('r',r_),('o',e.get('offers')),('p',e.get('priceText'))):
             if val: x[short]=val
         x['src']={'n':src.get('name'),'l':lic.index(L),**({'u':src['url']} if src.get('url') and src.get('name') not in ('fnac','fever') else {}),**({'up':src['updatedAt']} if src.get('updatedAt') else {})}
         out.append(x)

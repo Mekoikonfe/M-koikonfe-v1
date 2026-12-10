@@ -152,7 +152,7 @@ function expand(x) {
     for (let k = 0; k < 600 && iso(d) <= last; k++, d.setDate(d.getDate() + 1)) add(iso(d), t);
   }
   return { key: x.k, title: x.t, artists: x.a || [], category: x.c, description: x.d || '', venue: x.v || '', city: x.ci || '', address: x.ad || '',
-    sessions, offers: x.o || null, priceText: x.p || '', source: { name: x.src?.n, url: x.src?.u || '', updatedAt: x.src?.up || '', l: x.src?.l } };
+    sessions, offers: x.o || null, priceText: x.p || '', geo: x.g ? { lat: x.g[0], lon: x.g[1] } : null, source: { name: x.src?.n, url: x.src?.u || '', updatedAt: x.src?.up || '', l: x.src?.l } };
 }
 /* Remplace tout le catalogue (nouvelle synchronisation complète). */
 export function loadCatalog(cat) {
@@ -203,7 +203,7 @@ export const hhmm = t => (t || '').replace(':', 'h');
 
 /* ---------- Profil ---------- */
 export const KEY = 'venivi-v19'; // inchangée : les profils existants restent valides
-export const DEFAULT = { name: '', city: '', ageBand: '', types: [], styles: [], artists: [], who: [], ages: [], moments: [], budget: '', envie: 'any', boost: {}, venues: [], went: [], favs: [], seen: [], news: null, done: false };
+export const DEFAULT = { name: '', city: '', ageBand: '', types: [], styles: [], artists: [], who: [], ages: [], moments: [], budget: '', envie: 'any', boost: {}, venues: [], went: [], favs: [], seen: [], news: null, agenda: [], done: false };
 export const S = structuredClone(DEFAULT);
 
 export function load() {

@@ -7,7 +7,7 @@ const { S, esc } = E;
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FINE = matchMedia('(pointer: fine)').matches;
 const FORMSPREE_URL = 'https://formspree.io/f/xaeoyqzb';
-const VERSION = 'V25';
+const VERSION = 'V26';
 
 /* ---------- Icônes (traits) ---------- */
 const ICONS = {
@@ -126,7 +126,7 @@ document.addEventListener('submit', async ev => {
 
 /* ---------- V25 : transfert de profil, agenda, installation, hors connexion ---------- */
 // Transfert : le profil voyage dans le lien (partie après #, jamais envoyée au serveur).
-const TKEYS = ['name', 'city', 'ageBand', 'types', 'styles', 'artists', 'venues', 'who', 'ages', 'moments', 'budget', 'envie', 'favs', 'went', 'news'];
+const TKEYS = ['name', 'city', 'ageBand', 'types', 'styles', 'artists', 'venues', 'who', 'ages', 'moments', 'budget', 'envie', 'favs', 'went', 'news', 'agenda'];
 const b64u = str => btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = str => decodeURIComponent(escape(atob(str.replace(/-/g, '+').replace(/_/g, '/'))));
 function transferLink() {
@@ -143,6 +143,13 @@ function importTransfer() {
     const o = JSON.parse(unb64u(h.slice(11)));
     if (!o || o.v !== 1) throw 0;
     const had = S.done;
+    if (Array.isArray(o.agenda)) {
+      const ok = o.agenda.filter(a => a && typeof a.t === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.date)).slice(0, 100)
+        .map(a => ({ n: +a.n || Date.now() + Math.random(), id: +a.id || undefined, t: a.t.slice(0, 120), venue: String(a.venue || '').slice(0, 100), city: String(a.city || '').slice(0, 60), address: String(a.address || '').slice(0, 120), date: a.date, time: /^\d{2}:\d{2}$/.test(a.time) ? a.time : '', geo: a.geo && isFinite(a.geo.lat) ? { lat: +a.geo.lat, lon: +a.geo.lon } : null }));
+      const seen = new Set((S.agenda || []).map(a => a.n));
+      S.agenda = had ? [...(S.agenda || []), ...ok.filter(a => !seen.has(a.n))] : ok;
+      delete o.agenda;
+    }
     for (const k of TKEYS) {
       if (!(k in o)) continue;
       if (Array.isArray(o[k]) && Array.isArray(S[k]) && had) S[k] = [...new Set([...S[k], ...o[k].map(String)])];
@@ -155,7 +162,7 @@ function importTransfer() {
   } catch { history.replaceState(null, '', location.pathname + '#accueil'); setTimeout(() => toast('Lien de transfert illisible'), 900); }
 }
 let qrLoading = null;
-function loadQr() { return qrLoading || (qrLoading = new Promise((ok, ko) => { const sc = document.createElement('script'); sc.src = 'qrcode.js?v=25'; sc.onload = () => ok(window.qrcode); sc.onerror = ko; document.head.append(sc); })); }
+function loadQr() { return qrLoading || (qrLoading = new Promise((ok, ko) => { const sc = document.createElement('script'); sc.src = 'qrcode.js?v=26'; sc.onload = () => ok(window.qrcode); sc.onerror = ko; document.head.append(sc); })); }
 async function showQr() {
   const box = $('#qr-box'); if (!box) return;
   if (!box.hidden) { box.hidden = true; return; }
@@ -388,7 +395,8 @@ function homeView() {
     <div class="occ" role="group" aria-label="Avec qui">${E.WHO.map(w => `<button type="button" data-occ="${w.id}" aria-pressed="${home.occ === w.id}"><b>${esc(w.g)}</b><span>${esc(w.short)}</span></button>`).join('')}</div>
     <div class="chips when on-bg" role="group" aria-label="Quand">${Object.entries(E.WHEN).map(([k, w]) => `<button type="button" class="chip" data-when="${k}" aria-pressed="${home.when === k}">${w.t}</button>`).join('')}</div>
     <div id="ideas-zone">${ideasZone()}</div>
-    ${newsBox('home')}`;
+    ${newsBox('home')}
+    <p class="on-bg" style="text-align:center;margin:26px 0 8px"><a href="#faq" style="color:var(--on-bg-2);font-weight:800">Questions fréquentes</a></p>`;
 }
 function ideasZone() {
   const id = E.ideas(home.occ, home.when, 40);
@@ -603,17 +611,185 @@ addEventListener('keydown', ev => {
   if (ev.key === 'ArrowRight') swAct('like'); else if (ev.key === 'ArrowLeft') swAct('nope'); else if (ev.key === 'ArrowUp') swAct('info');
 });
 
-/* ---------- Favoris ---------- */
+/* ---------- Mes sorties : agenda (places achetées, où que ce soit) + favoris ---------- */
 function favsView() {
   const list = S.favs.map(id => E.byId.get(id)).filter(Boolean)
     .sort((a, b) => (E.nextDate(a) || '9').localeCompare(E.nextDate(b) || '9'));
   const missing = S.favs.length - list.length;
-  return `<span class="tag on-bg">Favoris</span><h1 class="display on-bg" style="margin-top:12px">Ma <em>pochette</em></h1>
-    <p class="lead on-bg" style="color:var(--on-bg-2)">${list.length ? `${list.length} billet${list.length > 1 ? 's' : ''} mis de côté, rangés par date.` : 'Vide pour l’instant.'}</p>
-    ${list.length ? `<div class="pochette list two" style="margin-top:22px">${list.map(e => rowTicket({ e, date: E.nextDate(e) })).join('')}</div>`
-      : `<div class="empty" style="margin-top:22px"><p class="h2">Aucun billet</p><p class="muted">Ouvrez une fiche et touchez « Poinçonner », ou tamponnez des idées dans Découvrir.</p><p><a class="btn go" href="#decouvrir">Découvrir</a></p></div>`}
+  const todayIso = E.iso(E.today);
+  const ag = (S.agenda || []).slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const next = ag.filter(a => a.date >= todayIso), past = ag.filter(a => a.date < todayIso).reverse().slice(0, 10);
+  return `<span class="tag on-bg">Mes sorties</span><h1 class="display on-bg" style="margin-top:12px">Mon <em>agenda</em></h1>
+    <p class="lead on-bg" style="color:var(--on-bg-2)">${next.length ? `${next.length} sortie${next.length > 1 ? 's' : ''} prévue${next.length > 1 ? 's' : ''}.` : 'Vos places, où que vous les ayez achetées.'}</p>
+    <div class="list" style="margin-top:18px">${next.map(agendaRow).join('') || `<div class="empty"><p class="h2">Rien de prévu</p><p class="muted">Sur une fiche, touchez « J’ai mes places ». Ou ajoutez une sortie qui n’est pas dans Venivi.</p></div>`}</div>
+    <details class="panel add-out" style="margin-top:16px"><summary class="h2">+ Ajouter une sortie</summary>
+      <form id="add-out" class="add-form" autocomplete="off">
+        <label>Spectacle<input class="input" name="t" required maxlength="120" placeholder="Ex. Le Roi Lion"></label>
+        <label>Salle<input class="input" name="venue" required maxlength="100" placeholder="Ex. Théâtre Mogador"></label>
+        <label>Ville<input class="input" name="city" maxlength="60" value="${esc(S.city || 'Paris')}"></label>
+        <div class="row2"><label>Date<input class="input" type="date" name="date" required min="${todayIso}"></label><label>Heure<input class="input" type="time" name="time"></label></div>
+        <button class="btn go">Ajouter à mon agenda</button></form></details>
+    ${past.length ? `<details class="panel" style="margin-top:12px"><summary class="h2">Déjà passées</summary><div class="list" style="margin-top:10px">${past.map(a => agendaRow(a, true)).join('')}</div></details>` : ''}
+    <h2 class="display on-bg" style="margin-top:34px;font-size:clamp(1.8rem,6vw,2.6rem)">Ma <em>pochette</em></h2>
+    <p class="lead on-bg" style="color:var(--on-bg-2)">${list.length ? `${list.length} favori${list.length > 1 ? 's' : ''}, rangés par date.` : 'Aucun favori pour l’instant.'}</p>
+    ${list.length ? `<div class="pochette list two" style="margin-top:18px">${list.map(e => rowTicket({ e, date: E.nextDate(e) })).join('')}</div>`
+      : `<div class="empty" style="margin-top:18px"><p class="muted">Ouvrez une fiche et touchez « Poinçonner », ou tamponnez des idées dans Découvrir.</p><p><a class="btn go" href="#decouvrir">Découvrir</a></p></div>`}
     ${missing > 0 ? `<p class="hint on-bg" style="margin-top:14px;color:var(--on-bg-2)">${missing} favori${missing > 1 ? 's ne sont' : ' n’est'} plus dans l’agenda (spectacle terminé ou retiré de la source).</p>` : ''}`;
 }
+function agendaRow(a, past) {
+  const d = new Date(a.date + 'T12:00:00');
+  return `<div class="panel ag-row"><div class="ag-date"><b>${d.getDate()}</b><span>${esc(E.fmt(d, { month: 'short' }).replace('.', ''))}</span></div>
+    <div class="ag-main"><p class="ag-t">${a.id && E.byId.get(a.id) ? `<a href="#fiche-${a.id}">${esc(a.t)}</a>` : esc(a.t)}</p>
+      <p class="muted">${esc(E.fmt(d, { weekday: 'long' }))}${a.time ? ' · ' + esc(E.hhmm(a.time)) : ''} · ${esc(a.venue)}${a.city ? ', ' + esc(a.city) : ''}</p>
+      ${past ? '' : `<div class="chips"><a class="btn go small" href="#soiree-${a.n}">Organiser ma soirée</a><button type="button" class="btn line small" data-ag-ics="${a.n}">Calendrier du téléphone</button><button type="button" class="btn ghost small" data-ag-del="${a.n}">Retirer</button></div>`}</div></div>`;
+}
+function bindFavs() {
+  view.onclick = ev => {
+    const b = ev.target.closest('[data-ag-ics],[data-ag-del]'); if (!b) return;
+    const a = S.agenda.find(x => String(x.n) === (b.dataset.agIcs || b.dataset.agDel)); if (!a) return;
+    if (b.dataset.agIcs) { downloadIcs(agEvent(a), a.date); toast('Ouvrez le fichier pour l’ajouter à votre agenda (rappel la veille)'); }
+    else { S.agenda = S.agenda.filter(x => x !== a); E.save(); paint(favsView(), bindFavs, false); }
+  };
+  const f = $('#add-out');
+  if (f) f.onsubmit = ev => {
+    ev.preventDefault(); const v = k => f[k].value.trim();
+    if (!v('t') || !v('venue') || !v('date')) return;
+    S.agenda.push({ n: Date.now(), t: v('t').slice(0, 120), venue: v('venue').slice(0, 100), city: v('city').slice(0, 60), address: '', date: v('date'), time: v('time') });
+    E.save(); toast('Sortie ajoutée à Mon agenda'); paint(favsView(), bindFavs, false);
+  };
+}
+// Une entrée d'agenda vue comme un événement (pour le calendrier et la soirée)
+const agEvent = a => ({ id: a.id || a.n, t: a.t, venue: a.venue, address: a.address || '', city: a.city || '', times: { [a.date]: a.time || '' } });
+function addToAgenda(e, date) {
+  if (!e || !date) return;
+  S.agenda = (S.agenda || []).filter(a => a.id !== e.id);
+  S.agenda.push({ n: Date.now(), id: e.id, t: e.t, venue: e.venue, address: e.address || '', city: e.city || '', date, time: e.times[date] || '', geo: e.geo && e.geo.lat ? { lat: +e.geo.lat, lon: +e.geo.lon } : null });
+  E.save();
+}
+function agendaZone(e) {
+  const a = (S.agenda || []).find(x => x.id === e.id);
+  if (a) return `<div class="ag-in"><p><b>✓ Dans Mon agenda</b> · ${esc(E.dayLabel(a.date))}${a.time ? ' · ' + esc(E.hhmm(a.time)) : ''}</p>
+    <div class="chips"><a class="btn go" href="#soiree-${a.n}">Organiser ma soirée →</a><button type="button" class="btn ghost small" id="unhave">Retirer</button></div></div>`;
+  const up = e.dates.filter(d => d >= E.iso(E.today)).slice(0, 40);
+  if (!up.length) return '';
+  return `<div class="ag-in"><p class="muted">Vous avez vos billets, ici ou ailleurs ? Notez la sortie : on vous aide à organiser la soirée.</p>
+    <div class="chips">${up.length > 1 ? `<label class="sr" for="have-date">Date de votre sortie</label><select id="have-date" class="input" style="width:auto">${up.map(d => `<option value="${d}">${esc(E.dayLabel(d))}${e.times[d] ? ' · ' + esc(E.hhmm(e.times[d])) : ''}</option>`).join('')}</select>` : ''}
+    <button type="button" class="btn line" id="have">J’ai mes places</button></div></div>`;
+}
+
+/* ---------- Organiser ma soirée : restaurants et bars dans un rayon autour de la salle (OpenStreetMap) ---------- */
+const soiree = { r: 600, kind: 'resto' };
+const CUISINE = { french: 'française', italian: 'italienne', pizza: 'pizza', japanese: 'japonaise', sushi: 'sushis', chinese: 'chinoise', asian: 'asiatique', indian: 'indienne', thai: 'thaïe', vietnamese: 'vietnamienne', korean: 'coréenne', lebanese: 'libanaise', burger: 'burgers', mexican: 'mexicaine', crepe: 'crêperie', seafood: 'fruits de mer', vegetarian: 'végétarienne', vegan: 'vegan', regional: 'régionale', greek: 'grecque', spanish: 'espagnole', moroccan: 'marocaine', african: 'africaine', brasserie: 'brasserie', bistro: 'bistrot', steak_house: 'grillades', kebab: 'kebab', sandwich: 'sandwichs', coffee_shop: 'café' };
+function soireeView(n) {
+  const a = (S.agenda || []).find(x => x.n === n);
+  if (!a) return `<button class="back" data-back>← Retour</button><div class="empty"><p class="h2">Sortie introuvable</p><p class="muted">Elle a peut-être été retirée de Mon agenda.</p><p><a class="btn go" href="#favoris">Mon agenda</a></p></div>`;
+  const d = new Date(a.date + 'T12:00:00');
+  let tip = 'Horaire à vérifier : choisissez une table pour avant ou après.';
+  if (a.time) {
+    const [h, m] = a.time.split(':').map(Number), before = new Date(2000, 0, 1, h, m - 105), after = new Date(2000, 0, 1, h + 2, m);
+    const f = x => String(x.getHours()).padStart(2, '0') + 'h' + String(x.getMinutes()).padStart(2, '0');
+    tip = h >= 17 ? `Pour dîner avant, réservez vers <b>${f(before)}</b>. Après le spectacle (fin vers ${f(after)}), place à un verre.` : `Le spectacle commence à ${E.hhmm(a.time)} : déjeunez ou goûtez à côté, ou prolongez avec un verre après.`;
+  }
+  const where = [a.venue, a.address, a.city].filter(Boolean).join(', ');
+  return `<button class="back" data-back>← Retour</button>
+    <span class="tag on-bg">Ma soirée</span><h1 class="display on-bg" style="margin-top:12px">${esc(a.t)}</h1>
+    <p class="lead on-bg" style="color:var(--on-bg-2)">${esc(E.fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }))}${a.time ? ' · ' + esc(E.hhmm(a.time)) : ''} · ${esc(a.venue)}</p>
+    <section class="panel" style="margin-top:18px"><p style="margin:0">${tip}</p>
+      <div class="chips" style="margin-top:12px"><a class="btn line small" href="https://www.google.com/maps/dir/?api=1&amp;travelmode=transit&amp;destination=${encodeURIComponent(where)}" target="_blank" rel="noopener">Itinéraire ↗</a>
+      <button type="button" class="btn line small" data-ag-ics="${a.n}">Calendrier du téléphone</button></div></section>
+    <section class="panel" style="margin-top:14px">
+      <div class="chips" role="group" aria-label="Type d’endroit">${[['resto', 'Dîner'], ['bar', 'Un verre']].map(([k, t]) => `<button type="button" class="chip" data-kind="${k}" aria-pressed="${soiree.kind === k}">${t}</button>`).join('')}</div>
+      <div class="chips" role="group" aria-label="Distance à pied" style="margin-top:8px">${[[300, '4 min à pied'], [600, '8 min'], [1000, '12 min']].map(([r, t]) => `<button type="button" class="chip" data-r="${r}" aria-pressed="${soiree.r === r}">${t}</button>`).join('')}</div>
+      <div id="resto-zone" style="margin-top:14px"><p class="hint">Recherche des adresses autour de la salle…</p></div>
+      <p class="source">Adresses : © les contributeurs <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> (ODbL). Horaires et réservations à vérifier auprès de l’établissement.</p>
+    </section>`;
+}
+const metres = (a, b) => { const R = 6371e3, t = Math.PI / 180, dLa = (b.lat - a.lat) * t, dLo = (b.lon - a.lon) * t; const x = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * t) * Math.cos(b.lat * t) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+async function geoOfAgenda(a) {
+  if (a.geo && a.geo.lat) return a.geo;
+  const r = await fetch('https://nominatim.openstreetmap.org/search?' + new URLSearchParams({ format: 'json', limit: 1, countrycodes: 'fr', q: [a.venue, a.address, a.city].filter(Boolean).join(', ') }), { headers: { 'Accept-Language': 'fr' } });
+  const j = await r.json(); if (!j[0]) throw new Error('lieu');
+  a.geo = { lat: +j[0].lat, lon: +j[0].lon }; E.save(); return a.geo;
+}
+const osmCache = new Map();
+async function placesAround(geo, r) {
+  const k = geo.lat.toFixed(4) + ',' + geo.lon.toFixed(4) + ',' + r; if (osmCache.has(k)) return osmCache.get(k);
+  const q = `[out:json][timeout:20];nwr["amenity"~"^(restaurant|bar|pub|cafe|biergarten)$"]["name"](around:${r},${geo.lat},${geo.lon});out center 120;`;
+  const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }) });
+  if (!res.ok) throw new Error('osm');
+  const j = await res.json();
+  const out = (j.elements || []).map(x => ({ name: x.tags.name, kind: x.tags.amenity === 'restaurant' ? 'resto' : 'bar', amenity: x.tags.amenity, cuisine: (x.tags.cuisine || '').split(';')[0], street: [x.tags['addr:housenumber'], x.tags['addr:street']].filter(Boolean).join(' '), lat: x.lat ?? x.center?.lat, lon: x.lon ?? x.center?.lon }))
+    .filter(x => x.lat && x.name).map(x => ({ ...x, m: Math.round(metres(geo, x)) })).sort((a, b) => a.m - b.m);
+  osmCache.set(k, out); return out;
+}
+function circleSvg(geo, r, pts) {
+  const S0 = 140, R0 = 118, k = Math.cos(geo.lat * Math.PI / 180) * 111320;
+  const dots = pts.map((p, i) => { const x = S0 + (p.lon - geo.lon) * k / r * R0, y = S0 - (p.lat - geo.lat) * 110540 / r * R0;
+    return `<g><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i < 9 ? 11 : 4}" fill="${p.kind === 'resto' ? '#FF4F1F' : '#0A7F78'}"></circle>${i < 9 ? `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="800" fill="#fff">${i + 1}</text>` : ''}</g>`; }).join('');
+  return `<svg class="circle-map" viewBox="0 0 280 280" role="img" aria-label="Les adresses autour de la salle, dans un rayon de ${r} mètres">
+    <circle cx="140" cy="140" r="118" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2" stroke-dasharray="4 6"></circle>
+    <circle cx="140" cy="140" r="59" fill="none" stroke="currentColor" stroke-opacity=".12" stroke-width="2"></circle>${dots}
+    <path d="M140 126l4 9 10 1-7 7 2 10-9-5-9 5 2-10-7-7 10-1z" fill="#16132C" stroke="#fff" stroke-width="1.5"></path>
+    <text x="140" y="274" text-anchor="middle" font-size="11" fill="currentColor" opacity=".7">${r >= 1000 ? '1 km' : r + ' m'} autour de la salle</text></svg>`;
+}
+async function fillPlaces(n) {
+  const a = (S.agenda || []).find(x => x.n === n), z = $('#resto-zone'); if (!a || !z) return;
+  try {
+    const geo = await geoOfAgenda(a), all = await placesAround(geo, soiree.r);
+    const list = all.filter(p => p.kind === soiree.kind).slice(0, 30);
+    if (!$('#resto-zone')) return;
+    if (!list.length) { z.innerHTML = `<p class="hint">Aucune adresse trouvée dans ce rayon : élargissez la distance.</p>`; return; }
+    z.innerHTML = circleSvg(geo, soiree.r, list) + `<ol class="places">${list.map((p, i) => `<li><span class="pn" data-kind="${p.kind}">${i + 1}</span><div><b>${esc(p.name)}</b>
+      <span class="muted">${esc([p.kind === 'resto' ? (CUISINE[p.cuisine] ? 'cuisine ' + CUISINE[p.cuisine] : 'restaurant') : ({ bar: 'bar', pub: 'pub', cafe: 'café', biergarten: 'terrasse' })[p.amenity], Math.max(1, Math.round(p.m / 80)) + ' min à pied (' + p.m + ' m)'].filter(Boolean).join(' · '))}</span></div>
+      <a class="btn line small" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(p.name + ' ' + (p.street || '') + ' ' + p.lat + ',' + p.lon)}" target="_blank" rel="noopener">Voir ↗</a></li>`).join('')}</ol>`;
+  } catch (err) {
+    z.innerHTML = `<p class="hint">${err.message === 'lieu' ? 'Adresse de la salle introuvable sur la carte.' : 'Recherche indisponible pour l’instant.'} <a href="${esc(E.restoUrl(agEvent(a)))}" target="_blank" rel="noopener">Voir les restaurants autour sur une carte ↗</a></p>`;
+  }
+}
+function bindSoiree(n) {
+  view.onclick = ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.back !== undefined) { history.length > 1 ? history.back() : (location.hash = '#favoris'); return; }
+    if (b.dataset.agIcs) { const a = S.agenda.find(x => x.n === n); if (a) { downloadIcs(agEvent(a), a.date); toast('Ouvrez le fichier pour l’ajouter à votre agenda (rappel la veille)'); } return; }
+    if (b.dataset.kind) soiree.kind = b.dataset.kind; else if (b.dataset.r) soiree.r = +b.dataset.r; else return;
+    $$('[data-kind]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.kind === soiree.kind)));
+    $$('[data-r]').forEach(x => x.setAttribute('aria-pressed', String(+x.dataset.r === soiree.r)));
+    $('#resto-zone').innerHTML = '<p class="hint">Recherche…</p>'; fillPlaces(n);
+  };
+  fillPlaces(n);
+}
+
+/* ---------- Questions fréquentes ---------- */
+const FAQ = [
+  ['Venivi en bref', [
+    ['C’est quoi, Venivi ?', 'Toutes les sorties culturelles d’Île-de-France au même endroit : concerts, théâtre, expos, spectacles pour enfants. Vous dites ce qui vous tente, Venivi vous propose des idées selon vos goûts et avec qui vous sortez.'],
+    ['C’est gratuit ?', 'Oui, sans abonnement et sans publicité.'],
+    ['Est-ce que Venivi vend des billets ?', 'Non. L’achat se fait chez la billetterie (Fnac Spectacles, BilletRéduc, Fever…), qui vous envoie vos places.']]],
+  ['Sans compte : vos données', [
+    ['Pourquoi pas de compte ?', 'Pour aller vite et ne rien vous demander de personnel. Vous ouvrez Venivi et c’est parti.'],
+    ['Où sont mes préférences et mes favoris ?', 'Uniquement sur votre téléphone ou votre ordinateur, dans votre navigateur. Nous ne les voyons pas.'],
+    ['Je change de téléphone, je perds tout ?', 'Non, si vous les transférez avant : Profil → « Sur un autre appareil » → « Afficher mon QR code », puis scannez-le avec le nouveau téléphone. Profil, favoris, agenda et artistes suivis arrivent d’un coup. Vous pouvez aussi vous envoyer le lien par e-mail.'],
+    ['Et si je vide mon navigateur ?', 'Les données de Venivi sont effacées avec le reste. Envoyez-vous le lien de transfert de temps en temps : c’est votre sauvegarde.'],
+    ['Comment tout effacer ?', 'Profil → « Effacer mes données de cet appareil ».']]],
+  ['Mon agenda et mes sorties', [
+    ['J’ai acheté mes places ailleurs, je peux les noter ?', 'Oui : sur la fiche, touchez « J’ai mes places ». La sortie rejoint « Mon agenda » (onglet Mes sorties), où que vous ayez acheté vos billets. Vous pouvez aussi ajouter une sortie qui n’est pas dans Venivi.'],
+    ['Comment ne pas oublier ?', '« Calendrier du téléphone » met la sortie dans votre agenda habituel, avec un rappel la veille.'],
+    ['Et pour dîner avant le spectacle ?', '« Organiser ma soirée » vous propose restaurants et bars à quelques minutes à pied de la salle, avec l’heure conseillée pour réserver.']]],
+  ['Les sorties', [
+    ['D’où viennent les sorties ?', 'De l’agenda de la Ville de Paris, d’OpenAgenda, de Ticketmaster et de nos billetteries partenaires, mis à jour chaque nuit.'],
+    ['Les prix et horaires sont-ils sûrs ?', 'Ils sont indicatifs : vérifiez toujours sur le site de la billetterie avant d’acheter.'],
+    ['Je ne trouve pas un spectacle.', 'Il n’est peut-être pas encore annoncé. Pour un artiste, Venivi vous montre ses dates ailleurs en France : touchez « Suivre » et ses dates en Île-de-France remonteront dans « À voir bientôt ».'],
+    ['Seulement l’Île-de-France ?', 'Pour l’instant, oui. D’autres villes viendront.']]],
+  ['L’appli et la newsletter', [
+    ['Y a-t-il une appli ?', 'Venivi s’installe sur votre écran d’accueil comme une appli, sans passer par un store. Sur iPhone : Partager, puis « Sur l’écran d’accueil ». Elle marche même sans réseau, avec le dernier agenda chargé.'],
+    ['La newsletter, c’est quoi ?', 'Nos idées du week-end, chaque jeudi. Seule votre adresse e-mail est transmise à notre outil d’envoi (Brevo). Désinscription en un clic, en bas de chaque mail.']]],
+  ['Nous contacter', [
+    ['Une question, une salle à faire connaître, un spectacle à proposer ?', 'Écrivez-nous à <a href="mailto:contact@venivi.fr">contact@venivi.fr</a>.']]]];
+function faqView() {
+  return `<button class="back" data-back>← Retour</button><span class="tag on-bg">Aide</span><h1 class="display on-bg" style="margin-top:12px">Questions <em>fréquentes</em></h1>
+    ${FAQ.map(([h, qs]) => `<section class="panel faq" style="margin-top:16px"><h2 class="h2">${h}</h2>${qs.map(([q, r]) => `<details><summary>${q}</summary><p>${r}</p></details>`).join('')}</section>`).join('')}`;
+}
+function bindFaq() { view.onclick = ev => { const b = ev.target.closest('[data-back]'); if (b) history.length > 1 ? history.back() : (location.hash = '#profil'); }; }
 
 /* ---------- Fiche ---------- */
 function detailView(id) {
@@ -647,10 +823,10 @@ function detailView(id) {
           : e.src ? `<a class="btn go" href="${esc(e.src)}" target="_blank" rel="noopener">Billets et infos ↗</a>` : ''}
         <button type="button" class="btn ${fav ? 'ink' : 'line'}" id="fav">${fav ? '✓ Poinçonné' : 'Poinçonner · favori'}</button>
         ${nd ? `<button type="button" class="btn line" id="ics">Ajouter à mon agenda</button><a class="btn ghost small" href="${esc(gcalUrl(e, nd))}" target="_blank" rel="noopener">Google Agenda ↗</a>` : ''}
-        <a class="btn line" href="${esc(E.restoUrl(e))}" target="_blank" rel="noopener">Restaurants autour ↗</a>
         <button type="button" class="btn line" id="follow">${follows ? '✓ Salle suivie' : 'Suivre ' + esc(e.venue)}</button>
         <button type="button" class="btn ghost" id="went">${went ? '✓ J’y suis allé·e' : 'J’y suis allé·e'}</button>
       </div>
+      <div id="agenda-zone" class="agenda-zone">${agendaZone(e)}</div>
       ${best ? '<p class="aff">Lien partenaire : Venivi peut percevoir une commission, sans surcoût pour vous. Prix indicatif, à confirmer sur le site.</p>' : ''}
       <p class="source">Source : ${e.src ? `<a href="${esc(e.src)}" target="_blank" rel="noopener">${esc(e.srcName || 'fiche source')}</a>` : esc(e.srcName)}${e.licence ? ` · <a href="${esc(e.licence.url)}" target="_blank" rel="noopener">${esc(e.licence.name)}</a>` : ''}${e.srcUpdated ? ', mise à jour le ' + esc(new Date(e.srcUpdated).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })) : ''}. Horaires, tarifs et disponibilité à confirmer auprès de la salle.</p>
     </div>
@@ -667,6 +843,8 @@ function bindDetail(id) {
       if (add) { toast('Poinçonné : ajouté à votre pochette'); const p = $('#punch'); if (p && !REDUCED) animate(p, { scale: [0, 1], rotate: [-40, 0], duration: 900, ease: 'outElastic(1, .5)' }); }
     }
     if (b.id === 'follow') { const e = E.byId.get(id); const i = S.venues.indexOf(e.venue); i < 0 ? S.venues.push(e.venue) : S.venues.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); if (i < 0) toast('Vous suivez ' + e.venue); }
+    if (b.id === 'have') { const e = E.byId.get(id), sel = $('#have-date'); addToAgenda(e, sel ? sel.value : E.nextDate(e)); $('#agenda-zone').innerHTML = agendaZone(e); toast('Ajouté à Mon agenda'); return; }
+    if (b.id === 'unhave') { const e = E.byId.get(id); S.agenda = S.agenda.filter(a => a.id !== id); E.save(); $('#agenda-zone').innerHTML = agendaZone(e); return; }
     if (b.id === 'ics') { const e = E.byId.get(id); downloadIcs(e, E.nextDate(e)); toast('Ouvrez le fichier pour l’ajouter à votre agenda (rappel la veille)'); return; }
     if (b.id === 'went') { const i = S.went.indexOf(id); i < 0 ? S.went.push(id) : S.went.splice(i, 1); E.save(); paint(detailView(id), () => bindDetail(id), false); }
   };
@@ -706,6 +884,7 @@ function profileView() {
           <label class="field"><span>Ce qui manque</span><textarea class="input" name="manque" rows="2"></textarea></label>
           <input type="hidden" name="prenom" value="${esc(S.name)}"><input type="hidden" name="page" value="profil">
           <button class="btn ink">Envoyer</button><p class="hint" id="avis-msg" role="status"></p></form></section>
+      <section class="panel"><h2 class="h2">Aide</h2><p class="hint">Sans compte, vos données, Mon agenda, l’appli…</p><div class="chips"><a class="btn line small" href="#faq">Questions fréquentes</a><a class="btn ghost small" href="mailto:contact@venivi.fr">Nous écrire</a></div></section>
       <section class="panel"><h2 class="h2">Sur un autre appareil</h2>
         <p class="hint">Retrouvez votre profil, vos favoris et vos artistes sur un autre téléphone ou ordinateur, sans compte. Le lien contient votre profil : Venivi ne le garde nulle part.</p>
         <div class="chips"><button type="button" class="btn line small" id="qr-show">Afficher mon QR code</button>
@@ -784,12 +963,14 @@ function route() {
   const pages = {
     accueil: () => paint(homeView(), bindHome),
     decouvrir: () => paint(discoverView(), bindDiscover),
-    favoris: () => paint(favsView(), null),
+    favoris: () => paint(favsView(), bindFavs),
+    soiree: () => paint(soireeView(+arg), () => bindSoiree(+arg)),
+    faq: () => paint(faqView(), bindFaq),
     profil: () => paint(profileView(), bindProfile),
     fiche: () => paint(detailView(+arg), () => bindDetail(+arg)),
   };
   (pages[page] || pages.accueil)();
-  setNav(page === 'fiche' ? '' : page);
+  setNav(page === 'fiche' || page === 'faq' ? '' : page === 'soiree' ? 'favoris' : page);
   if (page !== 'accueil' || !h.startsWith('#q=')) scrollTo({ top: 0 });
   const e = page === 'fiche' && E.byId.get(+arg);
   document.title = e ? e.t + ' · Venivi' : 'Venivi · La culture, ça se vit';
@@ -804,7 +985,7 @@ function boot() {
   const d = E.today;
   $('#daypill').innerHTML = `<b>${d.getDate()}</b>${esc(E.fmt(d, { weekday: 'short' }).replace('.', ''))} · ${esc(E.fmt(d, { month: 'short' }).replace('.', ''))}`;
   setCredit();
-  const tabs = [['accueil', 'Accueil'], ['decouvrir', 'Découvrir'], ['favoris', 'Favoris'], ['profil', 'Profil']];
+  const tabs = [['accueil', 'Accueil'], ['decouvrir', 'Découvrir'], ['favoris', 'Mes sorties'], ['profil', 'Profil']];
   $('#tabs .in').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${TAB_ICONS[k]}</svg>${t}</a>`).join('');
   $('#side-nav').innerHTML = tabs.map(([k, t]) => `<a href="#${k}" data-nav="${k}"><svg viewBox="0 0 24 24" aria-hidden="true">${TAB_ICONS[k]}</svg>${t}</a>`).join('');
   addEventListener('hashchange', route);
@@ -841,6 +1022,7 @@ function softRefresh(detail) {
     const z = $('#ideas-zone'); if (z) z.innerHTML = ideasZone();
     const o = $('#ask-out'); if (o && home.ask && o.innerHTML) o.innerHTML = searchHtml(home.ask);
   } else if (cur.page === 'favoris') {
+    if (view.querySelector('details[open], #add-out input:focus')) return setCredit(); // ne pas fermer un formulaire en cours
     view.innerHTML = favsView();
   } else if (cur.page === 'fiche' && (detail.full || detail.rolled || detail.ids.includes(cur.arg))) {
     view.innerHTML = detailView(cur.arg);

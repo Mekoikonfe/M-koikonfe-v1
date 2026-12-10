@@ -1,8 +1,8 @@
 /* Venivi — fonctionnement hors connexion.
    Pages et code : servis depuis le cache, mis à jour en arrière-plan.
    Agenda (data/) : réseau d'abord, cache si pas de réseau. Rien d'autre n'est intercepté (sites extérieurs). */
-const CACHE = 'venivi-v25';
-const SHELL = ['/', '/index.html', '/venivi.css?v=25', '/app.js?v=25', '/data/catalog.js?v=25', '/coup-de-coeur.js?v=25', '/migration.js?v=25', '/intro.js?v=25', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
+const CACHE = 'venivi-v26';
+const SHELL = ['/', '/index.html', '/venivi.css?v=26', '/app.js?v=26', '/data/catalog.js?v=26', '/coup-de-coeur.js?v=26', '/migration.js?v=26', '/intro.js?v=26', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
 self.addEventListener('install', ev => { ev.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting())); });
 self.addEventListener('activate', ev => { ev.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', ev => {

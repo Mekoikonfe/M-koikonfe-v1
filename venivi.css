@@ -426,7 +426,33 @@ html.lenis, html.lenis body { height: auto; } .lenis.lenis-smooth { scroll-behav
 
 /* V25 : installation, QR de transfert, hors connexion */
 .install .chips { margin-top: 12px; }
-.ios-share { width: 1.2em; height: 1.2em; vertical-align: -0.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ios-share { display: inline-block; width: 1.2em; height: 1.2em; vertical-align: -0.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .qr-box { margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .qr-box svg { width: min(240px, 70vw); height: auto; background: #fff; border-radius: 16px; padding: 6px; }
 #offline { position: fixed; left: 12px; right: 12px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 900; background: var(--ink); color: var(--paper); font-weight: 800; font-size: .9rem; padding: 12px 16px; border-radius: 16px; text-align: center; box-shadow: 0 10px 30px -10px rgba(0,0,0,.4); }
+
+/* V26 : Mon agenda, Ma soirée, FAQ */
+.agenda-zone { margin-top: 18px; }
+.ag-in p { margin: 0 0 10px; }
+.ag-row { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 12px; }
+.ag-date { flex: none; width: 64px; border-radius: 16px; background: var(--ink); color: var(--paper); display: flex; flex-direction: column; align-items: center; padding: 8px 0; }
+.ag-date b { font-family: var(--display, inherit); font-size: 1.7rem; line-height: 1; }
+.ag-date span { font-size: .8rem; font-weight: 800; text-transform: uppercase; }
+.ag-main { min-width: 0; flex: 1; }
+.ag-t { margin: 0 0 4px; font-weight: 800; font-size: 1.1rem; }
+.ag-t a { color: inherit; }
+.ag-main .muted { margin: 0 0 10px; }
+.add-out summary, .panel > summary { cursor: pointer; list-style: none; }
+.add-form { display: grid; gap: 10px; margin-top: 12px; }
+.add-form label { display: grid; gap: 4px; font-weight: 800; font-size: .9rem; }
+.add-form .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.circle-map { display: block; width: min(280px, 80vw); margin: 0 auto 10px; color: var(--ink); }
+.places { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.places li { display: flex; gap: 12px; align-items: center; }
+.places li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.places .pn { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: .85rem; color: #fff; background: var(--orange); }
+.places .pn[data-kind="bar"] { background: #0A7F78; }
+.faq details { border-top: 1px solid var(--line, rgba(0,0,0,.08)); padding: 12px 0; }
+.faq details:first-of-type { border-top: 0; }
+.faq summary { cursor: pointer; font-weight: 800; }
+.faq details p { margin: 8px 0 0; }
