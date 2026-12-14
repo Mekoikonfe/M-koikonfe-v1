@@ -77,13 +77,14 @@ def oa_category(r):
         if re.search(rx,text): return cat
     return 'concert' if r.get('originagenda_title')=='Shotgun' else None
 
-def oa_pairs(r):
+def oa_pairs(r,now=None):
+    today=(now or dt.datetime.now(UTC)).astimezone(PARIS_TZ).date()
     if r.get('_timings'): return [(t.get('begin'),t.get('end') or t.get('begin')) for t in r['_timings']]
     if not r.get('firstdate_begin'): return []
     a=stamp(r['firstdate_begin']).astimezone(PARIS_TZ); b=stamp(r.get('lastdate_begin') or r['firstdate_begin']).astimezone(PARIS_TZ)
     if a.date()==b.date(): return [(r['firstdate_begin'],r.get('firstdate_end') or r['firstdate_begin'])]
     # Longue période (expositions) : ouvert chaque jour, horaires à vérifier.
-    out=[]; d=max(a.date(),dt.date.today()); last=min(b.date(),dt.date.today()+dt.timedelta(days=DAYS_AHEAD))
+    out=[]; d=max(a.date(),today); last=min(b.date(),today+dt.timedelta(days=DAYS_AHEAD))
     while d<=last and len(out)<DAYS_AHEAD:
         t=dt.datetime(d.year,d.month,d.day,tzinfo=PARIS_TZ); out.append((t,t)); d+=dt.timedelta(days=1)
     return out
@@ -232,7 +233,7 @@ def normalize(r, source, now):
     elif source=='oa':
         cat=oa_category(r); title=r.get('title_fr'); venue=r.get('location_name'); city=r.get('location_city'); address=r.get('location_address')
         geo=r.get('location_coordinates'); link=r.get('canonicalurl'); rid=r.get('uid'); updated=r.get('updatedat'); licence=OA_LICENCE
-        description=r.get('description_fr'); price=r.get('conditions_fr') or 'Non renseigné'; pairs=oa_pairs(r)
+        description=r.get('description_fr'); price=r.get('conditions_fr') or 'Non renseigné'; pairs=oa_pairs(r,now)
     elif source in ('fnac','fever'):
         cat=r['category']; title=r['title']; venue=r['venue']; city=r['city']; address=''; geo=r.get('geo'); link=r['url']; rid=r['id']
         updated=None; licence=FNAC_LICENCE if source=='fnac' else FEVER_LICENCE; description=r.get('description',''); price=r.get('priceText') or ('Voir Fnac Spectacles' if source=='fnac' else 'Voir Fever')
